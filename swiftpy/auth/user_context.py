@@ -172,6 +172,20 @@ def _safe_fields(source: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in source.items() if k not in SENSITIVE_USER_KEYS}
 
 
+def _safe_model_fields(model: Any) -> dict[str, Any]:
+    if not (hasattr(model, "to_dict") and callable(model.to_dict)):
+        return {}
+    raw = model.to_dict()
+    if not isinstance(raw, Mapping):
+        return {}
+    hidden = set(getattr(model, "__hidden__", ()) or ())
+    return {
+        k: v
+        for k, v in raw.items()
+        if not is_sensitive_key(str(k)) and str(k) not in hidden
+    }
+
+
 def extract_subject_and_user(
     subject: TokenSubject,
     user: Model | Mapping[str, Any] | None = None,
@@ -193,7 +207,7 @@ def extract_subject_and_user(
                 f"a primary key '{pk_attr}'."
             )
         sub = str(pk_val)
-        fields.update(_safe_fields(subject.to_dict()))
+        fields.update(_safe_model_fields(subject))
     elif isinstance(subject, Mapping):
         raw_id = subject.get("id") if subject.get("id") is not None else subject.get("sub")
         if raw_id is None:
@@ -209,7 +223,7 @@ def extract_subject_and_user(
                 f"user {user.__class__.__name__}({_model_pk(user)}) does not match JWT subject '{sub}'."
             )
         user_model = user
-        for key, value in _safe_fields(user.to_dict()).items():
+        for key, value in _safe_model_fields(user).items():
             fields.setdefault(key, value)
     elif isinstance(user, Mapping):
         user_sub = _context_subject(user)
@@ -221,7 +235,7 @@ def extract_subject_and_user(
     if user_model is None:
         user_model = current_model_for_subject(sub)
         if user_model is not None:
-            for key, value in _safe_fields(user_model.to_dict()).items():
+            for key, value in _safe_model_fields(user_model).items():
                 fields.setdefault(key, value)
 
     return sub, user_model, fields
@@ -267,7 +281,7 @@ def bind_jwt_user_context(
     if isinstance(existing, dict) and existing_sub == sub:
         user_ctx.update(_safe_fields(existing))
     if model is not None:
-        user_ctx.update(_safe_fields(model.to_dict()))
+        user_ctx.update(_safe_model_fields(model))
     if extra_fields:
         user_ctx.update(_safe_fields(extra_fields))
     user_ctx.update(_safe_fields(payload))
@@ -754,11 +768,7 @@ async def authenticate_remember_cookie(
     if not hmac.compare_digest(stored_token, raw_token):
         return None
 
-    safe_dict = (
-        _safe_fields(user.to_dict())
-        if hasattr(user, "to_dict") and callable(user.to_dict)
-        else {}
-    )
+    safe_dict = _safe_model_fields(user)
     Context.set(CONTEXT_LOGGED_OUT_KEY, False)
     Context.set(CONTEXT_AUTH_VIA_REMEMBER_KEY, True)
     Context.set(CONTEXT_AUTH_REMEMBER_TOKEN_KEY, stored_token)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
+from swiftpy.database.orm.collection import ModelCollection
 from swiftpy.database.orm.fields import Field, FieldInfo, Vector, VectorFieldInfo
 from swiftpy.database.orm.model import Model, ModelQueryBuilder
 from swiftpy.database.orm.relationships import (
@@ -11,10 +12,13 @@ from swiftpy.database.orm.relationships import (
     HasMany,
     HasOne,
     LazyLoadingDisabledError,
+    LoadedList,
+    Pivot,
     Relation,
     RelationDescriptor,
     RelationNotLoadedError,
     RelationshipQueryBuilder,
+    SingleRelationshipQueryBuilder,
 )
 
 if TYPE_CHECKING:
@@ -44,13 +48,17 @@ __all__ = [
     "HasMany",
     "HasOne",
     "LazyLoadingDisabledError",
+    "LoadedList",
     "Model",
+    "ModelCollection",
     "ModelQueryBuilder",
+    "Pivot",
     "Relation",
     "RelationDescriptor",
     "RelationNotLoadedError",
     "RelationshipQueryBuilder",
     "Sequence",
+    "SingleRelationshipQueryBuilder",
     "Vector",
     "VectorFieldInfo",
 ]

@@ -475,9 +475,19 @@ def _build_auth_user_from_dict(raw: dict[str, Any]) -> AuthUser:
 
 
 def _build_auth_user_from_model(model: Any) -> AuthUser:
+    hidden_fields = set(getattr(model, "__hidden__", ()) or ())
     data: dict[str, Any]
     if hasattr(model, "to_dict") and callable(model.to_dict):
-        data = model.to_dict()
+        raw_dict = model.to_dict()
+        data = (
+            {
+                k: v
+                for k, v in raw_dict.items()
+                if str(k) not in hidden_fields and not is_sensitive_key(str(k))
+            }
+            if isinstance(raw_dict, dict)
+            else {}
+        )
     elif isinstance(model, dict):
         return _build_auth_user_from_dict(model)
     else:
@@ -486,7 +496,6 @@ def _build_auth_user_from_model(model: Any) -> AuthUser:
     model_inst = model if isinstance(model, Model) else None
 
     fields_config = getattr(model, "__fields__", {})
-    hidden_fields = set(getattr(model, "__hidden__", ()) or ())
     for f in fields_config:
         if f not in hidden_fields and not is_sensitive_key(str(f)) and f not in data:
             data[f] = getattr(model, f, None)
@@ -518,7 +527,17 @@ def set_user_model(model: Any, guard: str | None = None) -> None:
         Context.set(_CONTEXT_AUTH_GUARD_KEY, guard)
     user_dict: dict[str, Any] | None = None
     if hasattr(model, "to_dict") and callable(model.to_dict):
-        user_dict = model.to_dict()
+        hidden_fields = set(getattr(model, "__hidden__", ()) or ())
+        raw_user_dict = model.to_dict()
+        user_dict = (
+            {
+                k: v
+                for k, v in raw_user_dict.items()
+                if str(k) not in hidden_fields and not is_sensitive_key(str(k))
+            }
+            if isinstance(raw_user_dict, dict)
+            else {}
+        )
         Context.set(_CONTEXT_USER_KEY, user_dict)
         Context.set("auth.user", user_dict)
     elif isinstance(model, dict):

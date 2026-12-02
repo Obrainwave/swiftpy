@@ -13,7 +13,9 @@ import swiftpy
 from swiftpy.database import (
     Factory,
     FactoryBatch,
+    ModelCollection,
     Paginator,
+    Pivot,
     Query,
     QueryDumpError,
     QueryError,
@@ -26,6 +28,8 @@ from swiftpy.database.orm.relationships import (
     BelongsToMany,
     HasMany,
     HasOne,
+    RelationshipQueryBuilder,
+    SingleRelationshipQueryBuilder,
 )
 from swiftpy.http.response import json_response
 from swiftpy.schemas import BaseSchema
@@ -360,7 +364,7 @@ async def _verify_direct_and_relationship_inference(v: _DocVersion) -> None:
     """Static type-checker contract for direct Model, chain, and relation inference."""
     versions: list[_DocVersion] = assert_type(
         await _DocVersion.with_("groups", "author").order_by("sort_order").get(),
-        list[_DocVersion],
+        ModelCollection[_DocVersion],
     )
     created: _DocVersion = assert_type(
         await _DocVersion.create({"version": "1.0", "slug": "v1"}),
@@ -413,20 +417,22 @@ async def _verify_direct_and_relationship_inference(v: _DocVersion) -> None:
     id_list: list[int] = [1, 2, 3]
     in_filtered: list[_DocVersion] = assert_type(
         await _DocVersion.where_in("id", id_list).get(),
-        list[_DocVersion],
+        ModelCollection[_DocVersion],
     )
     subquery_filtered: list[_DocVersion] = assert_type(
         await _DocVersion.where_in(
             "id", _DocGroup.select("id").where("name", "Core")
         ).get(),
-        list[_DocVersion],
+        ModelCollection[_DocVersion],
     )
 
     # Typed relationship awaiting and full query chaining without Any degradation
-    awaited_groups: list[_DocGroup] = assert_type(await v.groups, list[_DocGroup])
+    awaited_groups: list[_DocGroup] = assert_type(
+        await v.groups, ModelCollection[_DocGroup]
+    )
     chained_groups: list[_DocGroup] = assert_type(
         await v.groups.where_in("id", id_list).latest("id").get(),
-        list[_DocGroup],
+        ModelCollection[_DocGroup],
     )
     first_group: _DocGroup | None = assert_type(
         await v.groups.where("name", "Core").first(),
@@ -553,6 +559,82 @@ def test_repository_query_chaining_type_preservation() -> None:
     )
     assert sets == ['"slug" = $1']
     assert update_bindings == ["proxy-slug"]
+
+
+async def _verify_v042_relationship_helpers_typing(
+    v: _DocVersion, user: User, role: Role
+) -> None:
+    """Static type-checker contract for v0.4.2 ORM and ModelCollection helpers."""
+    # Constrained relation definitions + chaperone + pivot modifiers
+    rel_hm: HasMany[_DocGroup] = (
+        HasMany(_DocGroup, foreign_key="version_id")
+        .where("is_active", True)
+        .with_attributes({"name": "default"})
+        .chaperone()
+    )
+    rel_ho: HasOne[_DocGroup] = HasOne(_DocGroup).chaperone("version")
+    rel_btm: BelongsToMany[Role] = (
+        BelongsToMany(Role, pivot_table="typing_user_roles")
+        .with_pivot("assigned_by", ["scope"])
+        .as_("membership")
+        .with_timestamps()
+        .order_by_pivot("assigned_at")
+        .order_by_pivot_desc("score")
+    )
+    assert_type(rel_hm.query(v), RelationshipQueryBuilder[_DocGroup])
+    assert_type(rel_ho.get_target_model(), type[Model])
+    assert_type(rel_btm.query(user), RelationshipQueryBuilder[Role])
+
+    # ModelQueryBuilder / Model query helpers
+    q_cb: ModelQueryBuilder[_DocVersion] = assert_type(
+        _DocVersion.where(lambda q: q.where("sort_order", ">", 0).or_where("is_active", True))
+        .or_where(lambda q: q.where("slug", "v1"))
+        .where_attached_to(user)
+        .or_where_attached_to([user])
+        .where_relation("groups", "name", "Core")
+        .or_where_relation("groups", "name", "Extra")
+        .with_count("groups")
+        .with_exists("groups")
+        .with_sum("groups", "id")
+        .with_avg("groups", "id")
+        .with_min("groups", "id")
+        .with_max("groups", "id")
+        .with_("groups:id,name", {"author": lambda q: q.where("id", ">", 0)})
+        .with_where_has("groups", lambda q: q.where("name", "Core")),
+        ModelQueryBuilder[_DocVersion],
+    )
+    rows: ModelCollection[_DocVersion] = assert_type(await q_cb.get(), ModelCollection[_DocVersion])
+    assert_type(rows.contains(v), bool)
+    assert_type(rows.contains(lambda item: item.slug == "v1"), bool)
+    assert_type(rows.diff([v]), ModelCollection[_DocVersion])
+    assert_type(rows.except_([1]), ModelCollection[_DocVersion])
+    assert_type(rows.intersect([v]), ModelCollection[_DocVersion])
+    assert_type(rows.only([1]), ModelCollection[_DocVersion])
+    assert_type(rows.unique(), ModelCollection[_DocVersion])
+    assert_type(rows.make_visible("slug"), ModelCollection[_DocVersion])
+    assert_type(rows.make_hidden("slug"), ModelCollection[_DocVersion])
+    assert_type(rows.to_dict(), list[dict[str, Any]])
+
+    # RelationshipQueryBuilder persistence & pivot helpers
+    group_item = await rel_hm.query(v).chaperone().save(_DocGroup())
+    assert_type(group_item, _DocGroup)
+    saved_groups = await rel_hm.query(v).save_many([_DocGroup()])
+    assert_type(saved_groups, ModelCollection[_DocGroup])
+    created_groups = await rel_hm.query(v).create_many([_DocGroupCreateSchema(name="X")])
+    assert_type(created_groups, ModelCollection[_DocGroup])
+    ordered_roles = await rel_btm.query(user).order_by_pivot_desc("score").get()
+    assert_type(ordered_roles, ModelCollection[Role])
+
+    # Model.relation_query, Model.refresh, Pivot
+    assert_type(
+        _DocVersion.relation_query(v, "groups"),
+        RelationshipQueryBuilder[Any] | SingleRelationshipQueryBuilder[Any],
+    )
+    refreshed_v: _DocVersion = assert_type(await v.refresh(), _DocVersion)
+    assert_type(refreshed_v.to_dict(), dict[str, Any])
+
+    pivot_obj = Pivot({"role": "admin"})
+    assert_type(pivot_obj.to_dict(), dict[str, Any])
 
 
 def test_py_typed_marker_present_in_package_and_wheel_config() -> None:

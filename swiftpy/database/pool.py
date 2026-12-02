@@ -21,7 +21,7 @@ def _create_ssl_context(
     """Create an SSLContext while translating file/SSL errors into ConfigurationError."""
     try:
         ctx = ssl.create_default_context(cafile=cafile)
-    except (OSError, ssl.SSLError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         raise ConfigurationError(
             f"Failed to load database SSL CA configuration (cafile={cafile!r}): {exc}"
         ) from exc
