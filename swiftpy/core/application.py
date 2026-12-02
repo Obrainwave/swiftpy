@@ -986,13 +986,21 @@ class Application:
                     and self.auto_load_request_input
                     and not request._input_loaded
                     and (
-                        _should_auto_load_request_input(request)
+                        body_preloaded_data is not None
+                        or _should_auto_load_request_input(request)
                         or (uses_has_file and _is_multipart_write_request(request))
                     )
                 ):
                     if body_preloaded_data is not None:
                         merged_input = dict(request.query_params)
                         merged_input.update(body_preloaded_data)
+                        if request._form is not None:
+                            for empty_k in request._form.empty_file_fields:
+                                if (
+                                    empty_k not in request._form.fields_list
+                                    and empty_k not in request._form.files_list
+                                ):
+                                    merged_input.pop(empty_k, None)
                         request._input_cache = merged_input
                         request._input_loaded = True
                     else:

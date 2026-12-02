@@ -15,11 +15,18 @@ from swiftpy.validation import (
     ValidatorRule,
     email,
     exists,
+    extensions,
+    file,
+    image,
     int_,
+    max_,
+    mimes,
+    mimetypes,
     min_,
     nullable,
     register_rule,
     required,
+    sometimes,
     str_,
     unique,
     validate,
@@ -261,8 +268,9 @@ You can define each field's rules in any of these ordered formats:
 
 | String DSL | Helper / Class | Behavior |
 |---|---|---|
-| `required` | `required()` / `RequiredRule` | Field key must be present, not `None`, not whitespace-only `""`/`"   "`, and not an empty `list`/`dict`/`set`/`tuple`. `0` and `False` are valid. Stops evaluating further rules on that field if missing/empty. |
-| `nullable` | `nullable()` / `NullableRule` | When a key is present with `None` or `""`, keeps that value in `validated_data` and skips remaining rules for that field. Missing optional keys pass without being added to `validated_data`. |
+| `required` | `required()` / `RequiredRule` | Field key must be present, not `None`, not whitespace-only `""`/`"   "`, and not an empty `list`/`dict`/`set`/`tuple`. `0` and `False` are valid. Always takes precedence over `nullable` regardless of order (`"nullable\|required\|..."` and `"required\|nullable\|..."` behave identically) and stops evaluating further rules on that field if missing/empty. |
+| `sometimes` | `sometimes()` / `SometimesRule` | Skips validation for the field whenever its key is absent from the payload (including unselected browser `filename=""` multipart inputs); if the key is present (including `None` or `""`), remaining rules (such as `required` or `image`) run normally. |
+| `nullable` | `nullable()` / `NullableRule` | When a key is present with `None` or `""` (and `required` is not set), keeps `None` / `""` in `validated_data` (normalizing `""` to `None` when paired with file/image rules) and skips remaining rules for that field. Missing optional keys pass without being added to `validated_data`. |
 | `bail` | `bail()` / `BailRule` | Stops running remaining rules on that field after the first rule failure. |
 
 ### Type & Coercion Rules
@@ -282,9 +290,9 @@ SwiftPY sorts each field's rules so type and coercion rules (`str`, `email`, `in
 |---|---|---|
 | `email` / `email:lowercase` | `email(lowercase=False)` / `EmailRule` | Strict RFC-style email validation (local part `<= 64` chars, domain `<= 253` chars with at least two labels, total `<= 254` chars, no `..`). Trims whitespace and lowercases the domain (`"  Alice@EXAMPLE.COM "` -> `"Alice@example.com"`); pass `email:lowercase` (or `email:ci` / `email:lc` / `email(lowercase=True)`) to lowercase the entire address. |
 | `url` | `url()` / `UrlRule` | Stripped `str` up to `2048` characters with scheme `http` or `https` and non-empty host (`netloc`). |
-| `min:<n>` | `min_(n)` / `MinRule` | Numeric `>= n` for `int`/`float` (`bool` rejected); `len >= n` for `str`, `list`, `dict`, `set`, or `tuple`. |
-| `max:<n>` | `max_(n)` / `MaxRule` | Numeric `<= n` for `int`/`float` (`bool` rejected); `len <= n` for `str`, `list`, `dict`, `set`, or `tuple`. |
-| `between:<min>,<max>` | `between(min_val, max_val)` / `BetweenRule` | Inclusive range check on numeric value or collection/string length. Raises `ConfigurationError` (string DSL) or `ValueError` (direct class) if `min > max`. |
+| `min:<n>` | `min_(n)` / `MinRule` | Numeric `>= n` for `int`/`float` (`bool` rejected); `len >= n` for `str`, `list`, `dict`, `set`, or `tuple`; for `UploadedFile`, minimum size in **kilobytes** (`n * 1024` bytes) or explicit size unit (`min:100B`, `min:10KB`). |
+| `max:<n>` | `max_(n)` / `MaxRule` | Numeric `<= n` for `int`/`float` (`bool` rejected); `len <= n` for `str`, `list`, `dict`, `set`, or `tuple`; for `UploadedFile`, maximum size in **kilobytes** (`n * 1024` bytes, e.g. `max:2048` = 2 MiB) or explicit size unit (`max:2MB`). |
+| `between:<min>,<max>` | `between(min_val, max_val)` / `BetweenRule` | Inclusive range check on numeric value, collection/string length, or `UploadedFile` size (kilobytes for plain numbers, or matching size-unit strings such as `between:10KB,2MB`). Raises `ConfigurationError` (string DSL) or `ValueError` (direct class) if `min > max` or units are mixed. |
 | `in:<a,b,...>` (or `in_:...`) | `in_(values)` / `InRule` | Matches against allowed values with strict boolean vs. integer separation (`True` never matches `1`, and `False` never matches `0`). |
 | `not_in:<a,b,...>` | `not_in(values)` / `NotInRule` | Rejects values inside a forbidden sequence with strict boolean vs. integer separation. |
 | `regex:<pattern>` | `regex(pattern)` / `RegexRule` | Runs `re.search` on `str(value)` for `str`, `int`, or `float` (rejects `bool`). See escaping note below. Invalid patterns raise `ConfigurationError` eagerly when parsed. |
@@ -301,6 +309,58 @@ schema = {
     "sku": ["required", regex(r"^(SKU|ITEM):[0-9]{4}$")],
 }
 ```
+
+### File & Image Upload Validation Rules
+
+SwiftPY validates `multipart/form-data` `UploadedFile` inputs directly inside `await request.validate(...)`, `validate()`, `FormRequest`, and `FormRequest[BaseSchema]` using strict `:` rule syntax:
+
+```python
+from __future__ import annotations
+
+from typing import Any
+
+from swiftpy import BaseSchema, FormRequest, Request, Response, UploadedFile, json_response
+
+
+class UpdateAvatarSchema(BaseSchema):
+    display_name: str
+    image: UploadedFile | None = None
+
+
+class UpdateAvatarRequest(FormRequest[UpdateAvatarSchema]):
+    def rules(self) -> dict[str, Any]:
+        return {
+            "display_name": "required|str|min:2",
+            "image": "nullable|image|mimes:jpg,jpeg,png,gif|max:2048",
+        }
+
+
+async def update_avatar_inline(request: Request) -> Response:
+    validated = await request.validate(
+        {
+            "image": "nullable|image|mimes:jpg,jpeg,png,gif|max:2048",
+        }
+    )
+    if validated.image is not None:
+        path = await validated.image.store("avatars", disk="public")
+        return json_response({"path": path}, status_code=201)
+    return json_response({"path": None})
+```
+
+| String DSL | Helper / Class | Behavior |
+|---|---|---|
+| `file` | `file()` / `FileRule` / `UploadedFile` | Requires an open `UploadedFile` instance (`UploadedFile` class can also be placed directly in rule lists such as `[required, UploadedFile]`). Failing `file` short-circuits subsequent rules on the field. |
+| `image` / `image:allow_svg` | `image(allow_svg=False)` / `ImageRule` | Verifies leading magic bytes and bounded container headers (`jpg`/`jpeg`, `png` IHDR+CRC, `gif` LSD+block tag, `webp` RIFF+VP8/VP8L/VP8X, `bmp`, `ico`, `tif`/`tiff`, `avif`, `heic`/`heif`), filename extension consistency, and declared `Content-Type`. **Signature/header validation is not full image decoding.** SVG is rejected by default to prevent XSS; `image:allow_svg` / `image(allow_svg=True)` validates `<svg>` XML header structure only and is **not** an SVG XSS sanitizer. |
+| `mimes:<a,b,...>` | `mimes(*types)` / `MimesRule` | Validates short format/extension names (`jpg`, `jpeg`, `png`, `gif`, `pdf`, `docx`, `xlsx`, `pptx`, `csv`, `txt`, etc.) with fail-closed magic-byte + image container-header checks, bounded OOXML ZIP entry verification (`[Content_Types].xml` + `word/`/`xl/`/`ppt/`), format-specific executable isolation, and UTF-8/NUL + XML-prolog checks for text formats. |
+| `mimetypes:<a/b,...>` | `mimetypes(*types)` / `MimeTypesRule` | Validates explicit MIME types and wildcards (e.g. `mimetypes:image/jpeg,image/png`, `mimetypes:image/*`, `mimetypes:application/pdf`) cross-checked against sniffed file headers; wildcard rules like `application/*` or `*/*` still enforce magic-byte verification for any declared binary MIME type. |
+| `extensions:<a,b,...>` | `extensions(*exts)` / `ExtensionsRule` | Case-insensitive filename extension check (leading `.` stripped). |
+
+- **MIME alias & content-type policy:** Common equivalent client MIME aliases are normalized canonically rather than trusted verbatim — for example `image/jpg` and `image/pjpeg` -> `image/jpeg`, `image/x-png` -> `image/png`, `image/x-ms-bmp` -> `image/bmp`, `image/vnd.microsoft.icon` / `image/ico` -> `image/x-icon`, `image/x-tiff` -> `image/tiff`, `application/x-pdf` -> `application/pdf`, `application/x-zip-compressed` / `application/x-zip` -> `application/zip`, `audio/x-m4a` -> `audio/mp4`, and `video/avi` -> `video/x-msvideo` (plus Windows browser `.csv` declared as `application/vnd.ms-excel` when content is valid UTF-8 text). Multipart file parts (`filename=...` or RFC 5987 `filename*=UTF-8''...`) that omit a part `Content-Type` header default to `"application/octet-stream"` (not `"text/plain"`) so `image` / `mimes` / `mimetypes` rely on sniffed file content + extension, whereas an explicit mismatched header (such as declaring `text/html` or `image/png` on JPEG bytes) is rejected.
+- **Security boundary (`image` vs. full decoding, SVG, storage, and temp cleanup):** File/image rules inspect a bounded `4096`-byte leading header (`await uploaded.peek(4096)`) and container metadata (PNG `IHDR` + CRC32, WebP `RIFF` + `VP8`/`VP8L`/`VP8X` chunk checks, GIF LSD + image/extension block tag, and JPEG marker + segment-length checks) to avoid buffering or decoding untrusted images in request handlers. Signature/header validation is **not** equivalent to full pixel decoding; if your application must verify or sanitize untrusted image bitstreams or SVG markup, decode/re-encode images via a dedicated library (such as Pillow) or sanitize SVG in a background worker job. Prefer `await upload.store(...)` (which generates collision-resistant random filenames) over client filenames, and rely on `Application`'s request lifecycle to close spooled temp files automatically on success, `413`, `422`, exceptions, and cancellation.
+- **Kilobytes vs. explicit size units:** Numeric `min`/`max`/`between` arguments evaluate `UploadedFile` sizes in **kilobytes** (`1 KB = 1024` bytes, so `max:2048` enforces `2,097,152` bytes = `2 MiB`). You can also pass explicit units such as `max:2MB`, `min:500B`, or `between:10KB,2MB`. File size rules always measure actual stream content via `await file.get_real_size()` (ignoring spoofed declared sizes), and non-seekable or unreadable streams fail closed cleanly. Note that `MinRule`/`MaxRule`/`BetweenRule.validate()` remains synchronous for scalar/collection values and returns an `Awaitable[bool]` for `UploadedFile`; custom rule runners must check `inspect.isawaitable(res)` per `ValidatorRule`.
+- **Non-blocking cursor safety, memoization & `nullable` / `sometimes` uploads:** Header peeking (`await uploaded.peek()`) and real-size checks (`await uploaded.get_real_size()`) run off the event loop in single thread-pool hops via a shared central inspector (`inspect_uploaded_file` / `inspect_uploaded_file_size`), are memoized per `Validator.validate()` pass (peeking and measuring each file at most once across chained rules), and always restore the file cursor to byte `0` so `await validated.image.store(...)` receives the entire upload. Unselected browser file inputs (`filename=""`) and blank `""` values on `nullable` file/image fields resolve cleanly to `None` (without altering `nullable|str`), `sometimes` skips absent keys and unselected file inputs, and `required` always takes precedence over `nullable` regardless of rule ordering.
+- **Upload parser limits:** `MultipartParser` enforces `filesystems.uploads.max_file_size`, `max_request_size` (including upfront `Content-Length` rejection), `max_part_header_size` (default `16 KB`), and `max_parts` (default `1000`) from `config/filesystems.py` (or `Application(max_body_size=...)` when `filesystems.uploads` is unconfigured) with HTTP `413` before validation runs. Validation rules like `max:2048` are not a substitute for request-level upload limits.
+- **Multi-file arrays:** Use wildcard rules (`"images": "required"`, `"images.*": "required|image|mimes:jpg,jpeg,png,gif|max:2048"`) when accepting multiple uploads under one field name; uploading a single file under `"images"` is automatically normalized to a 1-element `list[UploadedFile]` in `validated_data`.
 
 ---
 

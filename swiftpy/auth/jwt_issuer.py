@@ -202,7 +202,7 @@ class JWTIssuer:
         refresh_token_ttl: int = 604800,  # 7 days
         issuer: str | None = None,
         audience: str | list[str] | set[str] | tuple[str, ...] | None = None,
-        leeway: int = 0,
+        leeway: float = 0,
         blacklist: RefreshTokenBlacklist | None = None,
         blacklist_resolver: Callable[[], RefreshTokenBlacklist | None] | None = None,
     ) -> None:

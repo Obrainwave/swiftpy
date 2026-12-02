@@ -15,6 +15,7 @@ from typing import (
     Annotated,
     Any,
     Literal,
+    TypeVar,
     Union,
     get_args,
     get_origin,
@@ -72,6 +73,8 @@ if TYPE_CHECKING:
     from swiftpy.validation.form_request import FormRequest
 
 logger = logging.getLogger("swiftpy.auth.manager")
+
+_UserT = TypeVar("_UserT")
 
 _CONTEXT_USER_KEY = CONTEXT_USER_KEY
 _CONTEXT_USER_MODEL_KEY = CONTEXT_USER_MODEL_KEY
@@ -180,6 +183,11 @@ def _partition_credentials(
         if isinstance(val, Callback) or callable(val):
             closures.append(val)
             continue
+
+        if getattr(type(val), "_is_swiftpy_uploaded_file", False) is True:
+            raise TypeError(
+                f"Credential value for '{key}' cannot be an UploadedFile."
+            )
 
         safe_col = validate_identifier(key, allow_dotted=True, allow_wildcard=False)
         column_filters.append((safe_col, _coerce_credential_value(user_cls, safe_col, val)))
@@ -800,8 +808,8 @@ class AuthProxy:
         column_filters, closures, raw_password, has_password_key = _partition_credentials(
             creds_map, user_cls
         )
-        if not has_password_key:
-            await Hash.check_async("", _DUMMY_BCRYPT_HASH)
+        if not has_password_key or (not column_filters and not closures):
+            await Hash.check_async(raw_password or "", _DUMMY_BCRYPT_HASH)
             return False, None
 
         query = user_cls.query()
@@ -934,7 +942,7 @@ class AuthProxy:
 
     attemptWhen = attempt_when
 
-    async def login(self, user: Any, remember: bool = False) -> Any:
+    async def login(self, user: _UserT, remember: bool = False) -> _UserT:
         """Log in an existing User model or mapping and optionally set a remember-me cookie."""
         if user is None:
             raise ValueError("Cannot log in a None user.")
@@ -962,19 +970,20 @@ class AuthProxy:
                 raise ValueError("Cannot remember a user without a primary key.")
             token = secrets.token_urlsafe(45)[:60]
             if isinstance(user, Model):
-                fields = getattr(user.__class__, "__fields__", {})
+                user_model: Model = user
+                fields = getattr(type(user_model), "__fields__", {})
                 if "remember_token" not in fields:
                     raise ConfigurationError(
-                        f"Model {user.__class__.__name__} must declare a 'remember_token' field to use remember=True."
+                        f"Model {type(user_model).__name__} must declare a 'remember_token' field to use remember=True."
                     )
-                await user.__class__.where(pk_attr, user_id).update(
+                await type(user_model).where(pk_attr, user_id).update(
                     {"remember_token": token}
                 )
-                user.remember_token = token
-                if isinstance(getattr(user, "_original", None), dict):
-                    user._original["remember_token"] = token
-                if hasattr(user, "_modified_keys"):
-                    user._modified_keys.discard("remember_token")
+                user_model.remember_token = token
+                if isinstance(getattr(user_model, "_original", None), dict):
+                    user_model._original["remember_token"] = token
+                if hasattr(user_model, "_modified_keys"):
+                    user_model._modified_keys.discard("remember_token")
             elif isinstance(user, dict):
                 user["remember_token"] = token
 
@@ -996,7 +1005,13 @@ class AuthProxy:
                 issuer = container.resolve(JWTIssuer)
             else:
                 issuer = JWTIssuer.from_config(cfg)
-            pair = issuer.issue_token_pair(user, user=user)
+            token_subject: str | int | Model | Mapping[str, Any] = (
+                user if isinstance(user, (Model, Mapping)) else str(user_id)
+            )
+            token_user: Model | Mapping[str, Any] | None = (
+                user if isinstance(user, (Model, Mapping)) else None
+            )
+            pair = issuer.issue_token_pair(token_subject, user=token_user)
             Context.set(CONTEXT_AUTH_TOKENS_KEY, pair)
             Context.set(_CONTEXT_AUTH_GUARD_KEY, guard_name)
             if isinstance(req, Request) and hasattr(req, "state"):
@@ -1008,7 +1023,11 @@ class AuthProxy:
         )
         return user
 
-    async def login_using_id(self, user_id: Any, remember: bool = False) -> Any:
+    async def login_using_id(
+        self,
+        user_id: Any,
+        remember: bool = False,
+    ) -> Model | Literal[False]:
         """Authenticate a user by primary key and return the User model (or False)."""
         user_cls = self._resolve_user_model_class()
         pk_attr = getattr(user_cls, "__primary_key__", "id")
@@ -1136,8 +1155,18 @@ class AuthProxy:
         )
         has_remember_cookie = extract_remember_cookie_from_request(req) is not None
 
+        bearer_token = self._extract_bearer_token(req)
+        ctx_access_token = self.access_token()
+        ctx_refresh_token = self.refresh_token()
         target_token = (
-            token if token is not None else self._extract_bearer_token(req)
+            token
+            if token is not None
+            else (bearer_token if bearer_token is not None else ctx_access_token)
+        )
+        target_refresh = (
+            refresh_token
+            if refresh_token is not None
+            else (ctx_refresh_token if token is None else None)
         )
         active_blacklist, active_issuer = self._resolve_blacklist_and_issuer(
             blacklist=blacklist,
@@ -1170,11 +1199,12 @@ class AuthProxy:
                         and isinstance(raw_exp, (int, float))
                         and math.isfinite(raw_exp)
                     ):
-                        remaining = int(raw_exp - time.time())
+                        leeway = active_issuer.leeway if active_issuer is not None else 0
+                        remaining = math.ceil(raw_exp - time.time()) + leeway
                         if remaining <= 0:
                             should_revoke = False
                         else:
-                            ttl = remaining
+                            ttl = max(1, remaining)
                     if should_revoke:
                         try:
                             await active_blacklist.revoke(
@@ -1187,10 +1217,10 @@ class AuthProxy:
                                 "Authentication service unavailable"
                             ) from exc
 
-            if refresh_token is not None:
+            if target_refresh is not None:
                 await self._revoke_raw_token(
                     active_blacklist,
-                    refresh_token,
+                    target_refresh,
                     issuer=active_issuer,
                     token_label="refresh",
                 )
@@ -1624,11 +1654,11 @@ class AuthManager:
 
     async def login(
         self,
-        user: Any,
+        user: _UserT,
         remember: bool = False,
         *,
         guard_name: str | None = None,
-    ) -> Any:
+    ) -> _UserT:
         """Delegate direct user login to AuthProxy."""
         return await AuthProxy(guard=guard_name).login(user, remember=remember)
 
@@ -1638,7 +1668,7 @@ class AuthManager:
         remember: bool = False,
         *,
         guard_name: str | None = None,
-    ) -> Any:
+    ) -> Model | Literal[False]:
         """Delegate ID-based login to AuthProxy."""
         return await AuthProxy(guard=guard_name).login_using_id(
             user_id, remember=remember
@@ -1784,12 +1814,15 @@ class Auth:
     attemptWhen = attempt_when
 
     @staticmethod
-    async def login(user: Any, remember: bool = False) -> Any:
+    async def login(user: _UserT, remember: bool = False) -> _UserT:
         """Log in a resolved user model instance (optionally with remember-me)."""
         return await AuthProxy().login(user, remember=remember)
 
     @staticmethod
-    async def login_using_id(user_id: Any, remember: bool = False) -> Any:
+    async def login_using_id(
+        user_id: Any,
+        remember: bool = False,
+    ) -> Model | Literal[False]:
         """Log in a user by primary key (returning User model or False)."""
         return await AuthProxy().login_using_id(user_id, remember=remember)
 

@@ -107,7 +107,7 @@ class LoginThrottle:
     @property
     def max_attempts(self) -> int:
         if self._explicit_max_attempts is not None:
-            return max(1, int(self._explicit_max_attempts))
+            return max(1, self._explicit_max_attempts)
         cfg = self._get_config()
         if cfg is not None:
             val = cfg.get("auth.throttle.max_attempts", 5)
@@ -117,7 +117,7 @@ class LoginThrottle:
     @property
     def decay_seconds(self) -> int:
         if self._explicit_decay_seconds is not None:
-            return max(1, int(self._explicit_decay_seconds))
+            return max(1, self._explicit_decay_seconds)
         cfg = self._get_config()
         if cfg is not None:
             val = cfg.get("auth.throttle.decay_seconds", 60)
@@ -127,7 +127,7 @@ class LoginThrottle:
     @property
     def lockout_seconds(self) -> int:
         if self._explicit_lockout_seconds is not None:
-            return max(1, int(self._explicit_lockout_seconds))
+            return max(1, self._explicit_lockout_seconds)
         cfg = self._get_config()
         if cfg is not None:
             val = cfg.get("auth.throttle.lockout_seconds", 60)
@@ -149,7 +149,7 @@ class LoginThrottle:
     @property
     def identifier_window_seconds(self) -> int:
         if self._explicit_identifier_window_seconds is not None:
-            return max(1, int(self._explicit_identifier_window_seconds))
+            return max(1, self._explicit_identifier_window_seconds)
         cfg = self._get_config()
         if cfg is not None:
             val = cfg.get("auth.throttle.identifier_window_seconds", 3600)
@@ -341,13 +341,25 @@ class LoginThrottle:
         """Return how many failed login attempts remain before lockout."""
         if not self.enabled:
             return self.max_attempts
-        base_key = self.make_key(identifier, ip)
-        if (await self._remaining_lockout_seconds(base_key)) > 0:
+        if (await self.available_in(identifier, ip)) > 0:
             return 0
+        base_key = self.make_key(identifier, ip)
         gen = await self._current_generation(base_key)
         raw_count = await self._driver_get(self._attempt_key(base_key, gen))
-        used = int(raw_count or 0)
-        return max(0, self.max_attempts - used)
+        try:
+            used = max(0, int(raw_count or 0))
+        except (TypeError, ValueError):
+            used = 0
+        remaining = max(0, self.max_attempts - used)
+        cap = self.identifier_max_attempts
+        if cap is not None:
+            raw_id_count = await self._driver_get(self._identifier_key(identifier))
+            try:
+                id_used = max(0, int(raw_id_count or 0))
+            except (TypeError, ValueError):
+                id_used = 0
+            remaining = min(remaining, max(0, cap - id_used))
+        return remaining
 
     async def hit(self, identifier: str, ip: str | None = None) -> int:
         """

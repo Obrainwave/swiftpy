@@ -5,11 +5,27 @@ from types import MappingProxyType
 from typing import Any, assert_type
 
 from swiftpy import (
+    ExtensionsRule,
+    FileRule,
     FormRequest,
+    ImageRule,
+    MimesRule,
+    MimeTypesRule,
     Request,
+    SometimesRule,
     UniqueRule,
+    UploadedFile,
     ValidatedData,
     ValidationResult,
+    between,
+    extensions,
+    file,
+    image,
+    max_,
+    mimes,
+    mimetypes,
+    min_,
+    sometimes,
     unique,
     validate,
 )
@@ -53,6 +69,15 @@ class SpecializedDocVersionRequest(_BaseGenericDocRequest[DocVersionCreate]):
 
 
 class ExplicitValidatedDataRequest(FormRequest[ValidatedData]):
+    pass
+
+
+class AvatarUploadSchema(BaseSchema):
+    title: str
+    image: UploadedFile | None = None
+
+
+class AvatarUploadRequest(FormRequest[AvatarUploadSchema]):
     pass
 
 
@@ -166,8 +191,34 @@ async def _verify_standalone_validate_and_unique_helpers(
         unique("users", "email").ignore(42),
         UniqueRule,
     )
+    file_rule = assert_type(file(), FileRule)
+    image_rule = assert_type(image(), ImageRule)
+    sometimes_rule = assert_type(sometimes(), SometimesRule)
+    mimes_rule = assert_type(mimes("jpg", "jpeg", "png", "gif"), MimesRule)
+    mimetypes_rule = assert_type(mimetypes("image/jpeg", "image/png"), MimeTypesRule)
+    ext_rule = assert_type(extensions("jpg", "png"), ExtensionsRule)
+    min_size_rule = min_("1KB")
+    max_size_rule = max_(2048)
+    between_size_rule = between("1KB", "2MB")
     result = assert_type(
-        await validate(request, {"email": ["required", "email", rule]}),
+        await validate(
+            request,
+            {
+                "email": ["required", "email", rule],
+                "avatar": [
+                    sometimes_rule,
+                    "nullable",
+                    file_rule,
+                    image_rule,
+                    mimes_rule,
+                    mimetypes_rule,
+                    ext_rule,
+                    min_size_rule,
+                    max_size_rule,
+                    between_size_rule,
+                ],
+            },
+        ),
         ValidationResult,
     )
     _vd = assert_type(result.validated(), ValidatedData)
@@ -176,11 +227,24 @@ async def _verify_standalone_validate_and_unique_helpers(
     return result
 
 
+async def _verify_file_schema_form_request(
+    avatar_req: AvatarUploadRequest,
+    request: Request,
+) -> UploadedFile | None:
+    dto = assert_type(avatar_req.validated(), AvatarUploadSchema)
+    _named_files = assert_type(await request.files("images"), list[UploadedFile])
+    _all_files = assert_type(await request.files(), dict[str, list[UploadedFile]])
+    _ = (_named_files, _all_files)
+    return assert_type(dto.image, UploadedFile | None)
+
+
 def test_validation_typing_contracts_runtime_smoke() -> None:
     """Confirm the validation typing contract test module imports cleanly under pytest."""
     assert callable(_verify_form_request_and_schema_agreement)
     assert callable(_verify_request_validate_contracts)
     assert callable(_verify_standalone_validate_and_unique_helpers)
+    assert callable(_verify_file_schema_form_request)
     assert TypedDocVersionRequest.schema_model is DocVersionCreate
     assert ChildTypedDocVersionRequest.schema_model is DocVersionCreate
     assert SpecializedDocVersionRequest.schema_model is DocVersionCreate
+    assert AvatarUploadRequest.schema_model is AvatarUploadSchema

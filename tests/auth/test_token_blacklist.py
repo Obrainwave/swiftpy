@@ -163,3 +163,52 @@ def test_issue_token_pair_does_not_leak_access_claims_to_refresh() -> None:
     assert refresh_payload["typ"] == "refresh"
 
 
+@pytest.mark.asyncio
+async def test_revoke_token_handles_subsecond_expiry_and_leeway_and_default_no_stale_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Revocation must not skip blacklisting when exp is < 1s away or within issuer leeway,
+    and default local_cache_ttl=0.0 ensures cross-worker revocations are immediately visible.
+    """
+    prefix = f"test_bl_ttl_{uuid.uuid4().hex[:8]}:"
+    issuer = JWTIssuer(secret="test-secret-revocation-valid-32-bytes!!", leeway=30)
+    worker_a = TokenBlacklist(prefix=prefix, issuer=issuer)
+    worker_b = TokenBlacklist(prefix=prefix, issuer=issuer)
+    cached_bl = TokenBlacklist(prefix=prefix, issuer=issuer, local_cache_ttl=2.0)
+    await worker_a.clear()
+
+    try:
+        assert worker_a._local_cache_ttl == 0.0
+        base = 1_900_000_000
+        monkeypatch.setattr(time, "time", lambda: float(base))
+        tok_subsec = issuer.issue_access_token(subject="u1", expires_in=10)
+        tok_leeway = issuer.issue_access_token(subject="u2", expires_in=10)
+        tok_multi = issuer.issue_access_token(subject="u3", expires_in=60)
+
+        # 1. Sub-second remaining (exp - now == 0.4s -> int() would have been 0)
+        monkeypatch.setattr(time, "time", lambda: float(base) + 9.6)
+        await worker_a.revoke_token(tok_subsec, issuer=issuer)
+        p_subsec = issuer.decode_token(tok_subsec, verify_exp=False)
+        assert await worker_b.is_revoked(p_subsec["jti"]) is True
+
+        # 2. Past exp by 10s, still accepted under leeway=30s -> MUST still be blacklisted
+        monkeypatch.setattr(time, "time", lambda: float(base) + 20.0)
+        assert issuer.decode_token(tok_leeway)["sub"] == "u2"
+        await worker_a.revoke_token(tok_leeway, issuer=issuer)
+        p_leeway = issuer.decode_token(tok_leeway, verify_exp=False)
+        assert await worker_b.is_revoked(p_leeway["jti"]) is True
+
+        # 3. Multi-worker immediate visibility: worker_b reads valid, worker_a revokes, worker_b sees revoked immediately
+        p_multi = issuer.decode_token(tok_multi, verify_exp=False)
+        assert await worker_b.is_revoked(p_multi["jti"]) is False
+        assert await cached_bl.is_revoked(p_multi["jti"]) is False
+        await worker_a.revoke_token(tok_multi, issuer=issuer)
+        assert await worker_b.is_revoked(p_multi["jti"]) is True
+    finally:
+        await worker_a.clear()
+        await worker_a.close()
+        await worker_b.close()
+        await cached_bl.close()
+
+

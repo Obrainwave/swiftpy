@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from swiftpy.filesystem.exceptions import PathTraversalError
 from swiftpy.filesystem.manager import FilesystemManager
@@ -37,6 +37,30 @@ def _write_spooled_file_sync(
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     with open(dest_path, "wb") as out:
         shutil.copyfileobj(spool, out)
+
+
+def _peek_sync(file_obj: Any, size: int) -> bytes:
+    """Synchronously read up to `size` leading bytes and restore cursor to 0."""
+    file_obj.seek(0)
+    if size == 0:
+        return b""
+    try:
+        data: bytes = file_obj.read(size)
+        return data
+    finally:
+        file_obj.seek(0)
+
+
+def _get_real_size_sync(file_obj: Any) -> int:
+    """Synchronously measure true byte length via EOF seek and restore cursor to 0."""
+    try:
+        size: int = file_obj.seek(0, os.SEEK_END)
+        return size
+    finally:
+        try:
+            file_obj.seek(0)
+        except (OSError, ValueError):
+            pass
 
 
 def _resolve_contained_destination(
@@ -89,7 +113,12 @@ def _resolve_contained_destination(
 
     if resolved.exists() and resolved.is_dir():
         safe_name = _sanitize_uploaded_filename(filename)
-        joined = (resolved / safe_name).resolve()
+        raw_joined = resolved / safe_name
+        if raw_joined.is_symlink():
+            raise PathTraversalError(
+                f"Save filename '{filename}' cannot target a symlink inside '{destination}'."
+            )
+        joined = raw_joined.resolve()
         if not joined.is_relative_to(resolved) or joined == resolved:
             raise PathTraversalError(
                 f"Save filename '{filename}' escapes target directory '{destination}'."
@@ -105,6 +134,8 @@ class UploadedFile:
     Backed by a SpooledTemporaryFile with bounded memory.
     """
 
+    _is_swiftpy_uploaded_file: ClassVar[bool] = True
+
     def __init__(
         self,
         file: tempfile.SpooledTemporaryFile[bytes],
@@ -113,11 +144,9 @@ class UploadedFile:
         size: int,
     ) -> None:
         self._file = file
-        self._filename = filename
         self._filename = _sanitize_uploaded_filename(filename) if filename else ""
         self._content_type = content_type
         self._size = size
-        self._extension = os.path.splitext(filename)[1].lstrip(".").lower()
         self._extension = os.path.splitext(self._filename)[1].lstrip(".").lower()
 
     @property
@@ -140,14 +169,26 @@ class UploadedFile:
         """Extracted file extension."""
         return self._extension
 
+    @property
+    def is_closed(self) -> bool:
+        """Return True if the underlying spooled temporary file has been closed."""
+        return self._file.closed
+
+    async def peek(self, size: int = 512) -> bytes:
+        """
+        Read up to `size` leading bytes non-blockingly in a single thread-pool hop
+        and always reset the stream cursor back to byte 0 so later reads see the complete payload.
+        """
+        if size < 0:
+            raise ValueError("peek size must be non-negative")
+        return await asyncio.to_thread(_peek_sync, self._file, size)
+
     async def get_real_size(self) -> int:
         """
-        Return the actual byte size of the underlying spooled file,
-        preventing client metadata spoofing.
+        Return the actual byte size of the underlying spooled file in a single
+        thread-pool hop, preventing client metadata spoofing.
         """
-        pos = await self.seek(0, os.SEEK_END)
-        await self.seek(0)
-        return pos
+        return await asyncio.to_thread(_get_real_size_sync, self._file)
 
     async def read(self, size: int = -1) -> bytes:
         """Read bytes asynchronously from the spooled file."""

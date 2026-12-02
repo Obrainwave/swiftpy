@@ -207,7 +207,30 @@ jobs:
 
           from typing import assert_type
 
-          from swiftpy import Auth, AuthProxy, AuthUser, BaseSchema, FormRequest, Request, UniqueRule, ValidatedData, unique
+          from swiftpy import (
+              Auth,
+              AuthProxy,
+              AuthUser,
+              BaseSchema,
+              ExtensionsRule,
+              FileRule,
+              FormRequest,
+              ImageRule,
+              MimesRule,
+              MimeTypesRule,
+              Request,
+              SometimesRule,
+              UniqueRule,
+              UploadedFile,
+              ValidatedData,
+              extensions,
+              file,
+              image,
+              mimes,
+              mimetypes,
+              sometimes,
+              unique,
+          )
           from swiftpy.auth import auth
           from swiftpy.auth_manager import Auth as LegacyAuth
           from swiftpy.auth_manager import auth as legacy_auth
@@ -248,10 +271,23 @@ jobs:
               service: DocVersionService,
           ) -> ValidatedData:
               _rule = assert_type(unique("users", "email").ignore(user_id), UniqueRule)
+              _file_rule = assert_type(file(), FileRule)
+              _img_rule = assert_type(image(), ImageRule)
+              _st_rule = assert_type(sometimes(), SometimesRule)
+              _mimes_rule = assert_type(mimes("jpg", "jpeg", "png", "gif"), MimesRule)
+              _mt_rule = assert_type(mimetypes("image/jpeg", "image/png"), MimeTypesRule)
+              _ext_rule = assert_type(extensions("jpg", "png"), ExtensionsRule)
+              _files_one = assert_type(await request.files("images"), list[UploadedFile])
+              _files_all = assert_type(await request.files(), dict[str, list[UploadedFile]])
               _doc = assert_type(await service.create_doc_version(form.validated()), DocVersionCreate)
-              _ = (_rule, _doc)
+              _ = (_rule, _file_rule, _img_rule, _st_rule, _mimes_rule, _mt_rule, _ext_rule, _files_one, _files_all, _doc)
               return assert_type(
-                  await request.validate({"email": f"required|email|unique:users,email,{user_id}"}),
+                  await request.validate(
+                      {
+                          "email": f"required|email|unique:users,email,{user_id}",
+                          "image": "nullable|image|mimes:jpg,jpeg,png,gif|max:2048",
+                      }
+                  ),
                   ValidatedData,
               )
           EOF

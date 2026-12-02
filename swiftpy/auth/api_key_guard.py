@@ -38,7 +38,7 @@ _prepare_bcrypt_secret = prepare_bcrypt_secret
 
 def _validate_pepper_bytes(pepper: str | bytes, *, source: str = "AUTH_KEY_PEPPER") -> bytes:
     """Validate that a server pepper is at least MIN_PEPPER_BYTES (32 bytes) in UTF-8."""
-    pepper_bytes = pepper.encode("utf-8") if isinstance(pepper, str) else bytes(pepper)
+    pepper_bytes = pepper.encode("utf-8") if isinstance(pepper, str) else pepper
     if len(pepper_bytes) < MIN_PEPPER_BYTES:
         raise ConfigurationError(
             f"{source} must be at least {MIN_PEPPER_BYTES} bytes (got {len(pepper_bytes)} bytes)."
