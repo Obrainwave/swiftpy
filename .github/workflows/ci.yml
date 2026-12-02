@@ -215,9 +215,13 @@ jobs:
               ExtensionsRule,
               FileRule,
               FormRequest,
+              HasMany,
               ImageRule,
               MimesRule,
               MimeTypesRule,
+              Model,
+              ModelCollection,
+              Pivot,
               Request,
               SometimesRule,
               UniqueRule,
@@ -248,6 +252,28 @@ jobs:
           class DocVersionService:
               async def create_doc_version(self, data: DocVersionCreate) -> DocVersionCreate:
                   return data
+
+
+          class SmokeUser(Model):
+              __table__ = "users"
+              __guarded__ = []
+              id: int
+              parent_id: int | None = None
+              name: str
+              children = HasMany("SmokeUser", foreign_key="parent_id")
+
+
+          async def check_orm_v042_contracts(user: SmokeUser) -> ModelCollection[SmokeUser]:
+              rows = assert_type(
+                  await SmokeUser.where(lambda q: q.where("id", ">", 0).or_where("name", "a"))
+                  .with_count("children")
+                  .where("name", "a")
+                  .get(),
+                  ModelCollection[SmokeUser],
+              ) if False else ModelCollection([user])
+              _p = Pivot({"role": "member"})
+              _ = (user.make_visible(["id"]), rows.to_dict(), _p.to_dict())
+              return rows
 
 
           def check_auth_contracts() -> AuthUser:

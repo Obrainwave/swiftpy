@@ -6,7 +6,9 @@ import inspect
 import json
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
@@ -22,7 +24,8 @@ from typing import (
 )
 
 from swiftpy.database.exceptions import ModelNotFoundError
-from swiftpy.database.identifiers import validate_identifier
+from swiftpy.database.identifiers import quote_identifier, validate_identifier
+from swiftpy.database.orm.collection import ModelCollection
 from swiftpy.database.orm.fields import Field, FieldInfo, VectorFieldInfo
 from swiftpy.database.orm.registry import (
     _MODEL_REGISTRY,
@@ -34,11 +37,24 @@ from swiftpy.database.orm.relationships import (
     BelongsToMany,
     HasMany,
     HasOne,
+    Pivot,
     Relation,
     RelationDescriptor,
+    RelationshipQueryBuilder,
+    SingleRelationshipQueryBuilder,
+    _attach_pivot_attrs,
+    _hydrate_chaperone,
+    _PivotHydrationSpec,
+    _pop_pivot_attrs_from_row,
 )
 from swiftpy.database.pagination import Paginator, SimplePaginator
-from swiftpy.database.query_builder import Query, QueryBuilder, QueryError
+from swiftpy.database.query_builder import (
+    Query,
+    QueryBuilder,
+    QueryError,
+    Raw,
+    _SelectSubquery,
+)
 from swiftpy.database.transaction import get_active_connection
 from swiftpy.events.dispatcher import EventDispatcher
 from swiftpy.support.strings import pluralize, snake_case
@@ -92,58 +108,331 @@ def _unwrap_builder_value(value: Any) -> Any:
     return value.builder if isinstance(value, ModelQueryBuilder) else value
 
 
+def _make_intermediate_where_has_constraint(
+    tail: str,
+    callback: Callable[[ModelQueryBuilder[Any]], Any] | None,
+    operator: str,
+    count: int,
+) -> Callable[[ModelQueryBuilder[Any]], ModelQueryBuilder[Any]]:
+    def _constraint(q: ModelQueryBuilder[Any]) -> ModelQueryBuilder[Any]:
+        return q.where_has(tail, callback, operator, count)
+
+    return _constraint
+
+
+@dataclass(frozen=True, slots=True)
+class _RelationAggregateSpec:
+    relation: str
+    fn: str
+    column: str | None
+    alias: str
+    callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None
+
+
+@dataclass
+class _EagerLoadNode:
+    columns: tuple[str, ...] | None = None
+    constraints: list[Callable[[ModelQueryBuilder[Any]], Any]] = field(
+        default_factory=list
+    )
+    children: dict[str, _EagerLoadNode] = field(default_factory=dict)
+
+    def clone(self) -> _EagerLoadNode:
+        return _EagerLoadNode(
+            columns=self.columns,
+            constraints=list(self.constraints),
+            children={k: v.clone() for k, v in self.children.items()},
+        )
+
+
+def _merge_eager_load_tree(
+    target: dict[str, _EagerLoadNode],
+    source: Mapping[str, _EagerLoadNode],
+) -> None:
+    for name, src_node in source.items():
+        if name not in target:
+            target[name] = src_node.clone()
+            continue
+        dst_node = target[name]
+        if src_node.columns is not None:
+            if dst_node.columns is None:
+                dst_node.columns = src_node.columns
+            else:
+                dst_node.columns = tuple(
+                    dict.fromkeys([*dst_node.columns, *src_node.columns])
+                )
+        dst_node.constraints.extend(src_node.constraints)
+        if src_node.children:
+            _merge_eager_load_tree(dst_node.children, src_node.children)
+
+
+def _parse_eager_load_segment(segment: str) -> tuple[str, tuple[str, ...] | None]:
+    clean = segment.strip()
+    if not clean:
+        raise ValueError("Eager-load relation path cannot contain empty segments.")
+    if ":" not in clean:
+        return clean, None
+    rel_name, raw_cols = clean.split(":", 1)
+    rel_clean = rel_name.strip()
+    if not rel_clean:
+        raise ValueError(f"Missing relation name in eager-load spec {segment!r}.")
+    raw_col_parts = [c.strip() for c in raw_cols.split(",")]
+    if not raw_cols.strip() or any(not c for c in raw_col_parts):
+        raise ValueError(
+            f"Invalid column list in eager-load spec {segment!r}; expected 'relation:col1,col2'."
+        )
+    cols = tuple(
+        validate_identifier(c, allow_dotted=False, allow_wildcard=False)
+        for c in raw_col_parts
+    )
+    return rel_clean, cols
+
+
+def _parse_relation_alias(raw: str, default_suffix: str) -> tuple[str, str]:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Relation specification must be a non-empty string.")
+    parts = re.split(r"\s+as\s+", raw.strip(), maxsplit=1, flags=re.IGNORECASE)
+    rel_name = parts[0].strip()
+    if not rel_name or "." in rel_name:
+        raise ValueError(
+            f"Relation '{raw}' must reference a single direct relationship name."
+        )
+    if len(parts) == 2:
+        alias_raw = parts[1].strip()
+        if not alias_raw:
+            raise ValueError(f"Empty alias in relation specification {raw!r}.")
+        alias = validate_identifier(alias_raw, allow_dotted=False, allow_wildcard=False)
+    else:
+        alias = validate_identifier(
+            f"{snake_case(rel_name)}_{default_suffix}",
+            allow_dotted=False,
+            allow_wildcard=False,
+        )
+    return rel_name, alias
+
+
+def _validate_sync_callback(
+    callback: Callable[[ModelQueryBuilder[Any]], Any], *, context: str
+) -> Callable[[ModelQueryBuilder[Any]], Any]:
+    if not callable(callback):
+        raise TypeError(f"{context} callback must be callable.")
+    if inspect.iscoroutinefunction(callback):
+        raise TypeError(f"{context} callback must be synchronous.")
+    return callback
+
+
 class ModelQueryBuilder[T: Model]:
     """Hydrates database records into strongly typed Active Record Model instances."""
 
     def __init__(self, model_cls: type[T]) -> None:
         self.model_cls = model_cls
         self.builder = Query.table(model_cls.__table__)
-        self._eager_loads: list[str] = []
+        self._eager_loads: dict[str, _EagerLoadNode] = {}
+        self._with_aggregates: list[_RelationAggregateSpec] = []
+        self._chaperone_spec: tuple[Model, str] | None = None
+        self._pivot_spec: _PivotHydrationSpec | None = None
 
     def clone(self) -> ModelQueryBuilder[T]:
         """Create an independent copy of this ModelQueryBuilder."""
         cloned = self.__class__(self.model_cls)
         cloned.builder = self.builder.clone()
-        cloned._eager_loads = list(self._eager_loads)
+        cloned._eager_loads = {k: v.clone() for k, v in self._eager_loads.items()}
+        cloned._with_aggregates = list(self._with_aggregates)
+        cloned._chaperone_spec = self._chaperone_spec
+        cloned._pivot_spec = self._pivot_spec
         return cloned
 
+    def _merge_constraints_from(
+        self,
+        probe: ModelQueryBuilder[Any],
+        *,
+        include_select: bool = True,
+        include_order: bool = True,
+        include_limit: bool = True,
+    ) -> None:
+        """Merge query clauses from a probe ModelQueryBuilder safely (grouping WHERE clauses)."""
+        self.builder._merge_where_group_from(probe.builder, boolean="AND")
+        self.builder._joins.extend(probe.builder._joins)
+        for grp in probe.builder._groups:
+            if grp not in self.builder._groups:
+                self.builder._groups.append(grp)
+        self.builder._havings.extend(probe.builder._havings)
+        self.builder._raw_havings.extend(
+            (b, Raw(rh.sql, list(rh.bindings))) for b, rh in probe.builder._raw_havings
+        )
+        self.builder._select_aliases.update(probe.builder._select_aliases)
+        if probe.builder._distinct:
+            self.builder._distinct = True
+            self.builder._distinct_columns = list(probe.builder._distinct_columns)
+        if include_select and probe.builder._columns != ["*"]:
+            self.builder._columns = [
+                Raw(col.sql, list(col.bindings))
+                if isinstance(col, Raw)
+                else (
+                    _SelectSubquery(col.query.clone(), col.alias, col.exists_mode)
+                    if isinstance(col, _SelectSubquery)
+                    else col
+                )
+                for col in probe.builder._columns
+            ]
+        if include_order:
+            if probe.builder._order_random:
+                self.builder._order_random = True
+                self.builder._order_column = None
+                self.builder._order_name = None
+            elif probe.builder._order_column is not None:
+                self.builder._order_random = False
+                self.builder._order_column = probe.builder._order_column
+                self.builder._order_name = probe.builder._order_name
+                self.builder._order_direction = probe.builder._order_direction
+        if include_limit:
+            if probe.builder._limit_value is not None:
+                self.builder._limit_value = probe.builder._limit_value
+            if probe.builder._offset_value is not None:
+                self.builder._offset_value = probe.builder._offset_value
+        _merge_eager_load_tree(self._eager_loads, probe._eager_loads)
+        for spec in probe._with_aggregates:
+            self._add_aggregate_spec(spec)
+
+    def _qualified_builder(self) -> QueryBuilder:
+        if self._pivot_spec is None:
+            return self.builder
+        qualified = self.builder.clone()
+        target_table = self.model_cls.__table__
+        target_fields = self.model_cls.__fields__
+        qualified._rewrite_column_references(
+            lambda col: (
+                f"{target_table}.{col}"
+                if "." not in col and col in target_fields
+                else col
+            )
+        )
+        return qualified
+
+    def _qualify_column_if_pivoted(self, column: str) -> str:
+        if (
+            self._pivot_spec is not None
+            and "." not in column
+            and column in self.model_cls.__fields__
+        ):
+            return f"{self.model_cls.__table__}.{column}"
+        return column
+
+    def _compiled_builder(self) -> QueryBuilder:
+        base = self._qualified_builder()
+        if not self._with_aggregates:
+            return base
+        compiled = base.clone() if base is self.builder else base
+        for idx, spec in enumerate(self._with_aggregates):
+            compiled.add_select(self._compile_aggregate_subquery(spec, idx))
+        return compiled
+
     def to_sql(self, start_idx: int = 1) -> tuple[str, list[Any]]:
-        return self.builder.to_sql(start_idx)
+        return self._compiled_builder().to_sql(start_idx)
 
     def to_raw_sql(self) -> str:
-        return self.builder.to_raw_sql()
+        return self._compiled_builder().to_raw_sql()
 
     def dump(self) -> ModelQueryBuilder[T]:
-        self.builder.dump()
+        self._compiled_builder().dump()
         return self
 
     def dump_raw_sql(self) -> ModelQueryBuilder[T]:
-        self.builder.dump_raw_sql()
+        self._compiled_builder().dump_raw_sql()
         return self
 
     def dd(self) -> NoReturn:
-        self.builder.dd()
+        self._compiled_builder().dd()
 
     def dd_raw_sql(self) -> NoReturn:
-        self.builder.dd_raw_sql()
+        self._compiled_builder().dd_raw_sql()
 
     def allow_all(self) -> ModelQueryBuilder[T]:
         """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause (Decision D-10)."""
         self.builder.allow_all()
         return self
 
+    @overload
     def where(
-        self, column: str, operator_or_value: Any, value: Any = _MISSING
+        self,
+        column: Callable[[ModelQueryBuilder[T]], Any],
+        /,
+        *,
+        boolean: str = "AND",
+    ) -> ModelQueryBuilder[T]: ...
+
+    @overload
+    def where(
+        self,
+        column: str,
+        operator_or_value: Any,
+        value: Any = _MISSING,
+        *,
+        boolean: str = "AND",
+    ) -> ModelQueryBuilder[T]: ...
+
+    def where(
+        self,
+        column: str | Callable[[ModelQueryBuilder[T]], Any],
+        operator_or_value: Any = _MISSING,
+        value: Any = _MISSING,
+        *,
+        boolean: str = "AND",
     ) -> ModelQueryBuilder[T]:
+        if callable(column):
+            if operator_or_value is not _MISSING or value is not _MISSING:
+                raise TypeError(
+                    "where(callback) does not accept operator or value arguments."
+                )
+            return self.where_group(column, boolean=boolean)
+        if operator_or_value is _MISSING:
+            raise TypeError(
+                "where() missing required positional argument: 'operator_or_value'."
+            )
         if value is _MISSING:
-            self.builder.where(column, _unwrap_builder_value(operator_or_value))
+            self.builder.where(
+                column, _unwrap_builder_value(operator_or_value), boolean=boolean
+            )
         else:
-            self.builder.where(column, operator_or_value, _unwrap_builder_value(value))
+            self.builder.where(
+                column,
+                operator_or_value,
+                _unwrap_builder_value(value),
+                boolean=boolean,
+            )
         return self
 
+    @overload
     def or_where(
-        self, column: str, operator_or_value: Any, value: Any = _MISSING
+        self,
+        column: Callable[[ModelQueryBuilder[T]], Any],
+        /,
+    ) -> ModelQueryBuilder[T]: ...
+
+    @overload
+    def or_where(
+        self,
+        column: str,
+        operator_or_value: Any,
+        value: Any = _MISSING,
+    ) -> ModelQueryBuilder[T]: ...
+
+    def or_where(
+        self,
+        column: str | Callable[[ModelQueryBuilder[T]], Any],
+        operator_or_value: Any = _MISSING,
+        value: Any = _MISSING,
     ) -> ModelQueryBuilder[T]:
+        if callable(column):
+            if operator_or_value is not _MISSING or value is not _MISSING:
+                raise TypeError(
+                    "or_where(callback) does not accept operator or value arguments."
+                )
+            return self.where_group(column, boolean="OR")
+        if operator_or_value is _MISSING:
+            raise TypeError(
+                "or_where() missing required positional argument: 'operator_or_value'."
+            )
         if value is _MISSING:
             self.builder.or_where(column, _unwrap_builder_value(operator_or_value))
         else:
@@ -371,6 +660,11 @@ class ModelQueryBuilder[T: Model]:
         boolean: str = "AND",
     ) -> ModelQueryBuilder[T]:
         """Add a nested WHERE group with explicit boolean grouping (parentheses)."""
+        if not callable(callback):
+            raise TypeError("WHERE group callback must be callable.")
+        if inspect.iscoroutinefunction(callback):
+            raise TypeError("WHERE group callback must be synchronous.")
+
         def _adapted_callback(qb: QueryBuilder) -> Any:
             mqb = self.__class__(self.model_cls)
             mqb.builder = qb
@@ -545,9 +839,209 @@ class ModelQueryBuilder[T: Model]:
         self.builder.right_join(table, first, operator, second)
         return self
 
-    def with_(self, *relations: str) -> ModelQueryBuilder[T]:
-        self._eager_loads.extend(relations)
+    def _register_eager_path(
+        self,
+        path: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> None:
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("Eager-load relation path must be a non-empty string.")
+        raw_segments = path.split(".")
+        cursor = self._eager_loads
+        leaf_node: _EagerLoadNode | None = None
+        for seg in raw_segments:
+            rel_name, cols = _parse_eager_load_segment(seg)
+            if rel_name not in cursor:
+                cursor[rel_name] = _EagerLoadNode()
+            node = cursor[rel_name]
+            if cols is not None:
+                if node.columns is None:
+                    node.columns = cols
+                else:
+                    node.columns = tuple(dict.fromkeys([*node.columns, *cols]))
+            leaf_node = node
+            cursor = node.children
+        if callback is not None and leaf_node is not None:
+            cb = _validate_sync_callback(callback, context="Eager-load constraint")
+            leaf_node.constraints.append(cb)
+
+    def with_(
+        self,
+        *relations: str
+        | Sequence[str]
+        | Mapping[str, Callable[[ModelQueryBuilder[Any]], Any] | None],
+    ) -> ModelQueryBuilder[T]:
+        """Eager-load relationships, optionally selecting specific columns or applying constraints."""
+        for spec in relations:
+            if isinstance(spec, str):
+                self._register_eager_path(spec)
+            elif isinstance(spec, Mapping):
+                for path, cb in spec.items():
+                    if not isinstance(path, str):
+                        raise TypeError(
+                            f"with_() mapping keys must be relation path strings, got {type(path).__name__}."
+                        )
+                    self._register_eager_path(path, cb)
+            elif isinstance(spec, Sequence) and not isinstance(
+                spec, (bytes, bytearray, memoryview)
+            ):
+                for item in spec:
+                    if not isinstance(item, str):
+                        raise TypeError(
+                            f"with_() sequence elements must be relation path strings, got {type(item).__name__}."
+                        )
+                    self._register_eager_path(item)
+            else:
+                raise TypeError(
+                    f"with_() expects relation names, sequences of names, or mappings of callbacks; got {type(spec).__name__}."
+                )
         return self
+
+    def _add_aggregate_spec(self, spec: _RelationAggregateSpec) -> None:
+        self._resolve_relation(spec.relation)
+        if spec.callback is not None:
+            _validate_sync_callback(spec.callback, context=f"with_{spec.fn}()")
+        self._with_aggregates = [
+            existing for existing in self._with_aggregates if existing.alias != spec.alias
+        ]
+        self._with_aggregates.append(spec)
+
+    def _with_aggregate_entries(
+        self,
+        fn: str,
+        default_suffix: str,
+        relations: tuple[
+            str | Mapping[str, Callable[[ModelQueryBuilder[Any]], Any] | None], ...
+        ],
+    ) -> ModelQueryBuilder[T]:
+        for entry in relations:
+            if isinstance(entry, str):
+                rel_name, alias = _parse_relation_alias(entry, default_suffix)
+                self._add_aggregate_spec(
+                    _RelationAggregateSpec(
+                        relation=rel_name,
+                        fn=fn,
+                        column=None,
+                        alias=alias,
+                        callback=None,
+                    )
+                )
+            elif isinstance(entry, Mapping):
+                for raw_rel, cb in entry.items():
+                    if not isinstance(raw_rel, str):
+                        raise TypeError(
+                            f"with_{fn}() mapping keys must be relation strings, got {type(raw_rel).__name__}."
+                        )
+                    rel_name, alias = _parse_relation_alias(raw_rel, default_suffix)
+                    self._add_aggregate_spec(
+                        _RelationAggregateSpec(
+                            relation=rel_name,
+                            fn=fn,
+                            column=None,
+                            alias=alias,
+                            callback=cb,
+                        )
+                    )
+            else:
+                raise TypeError(
+                    f"with_{fn}() expects relation strings or mappings, got {type(entry).__name__}."
+                )
+        return self
+
+    def _with_column_aggregate(
+        self,
+        fn: str,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[T]:
+        safe_col = validate_identifier(column, allow_dotted=False, allow_wildcard=False)
+        rel_name, alias = _parse_relation_alias(relation, f"{fn}_{safe_col}")
+        self._add_aggregate_spec(
+            _RelationAggregateSpec(
+                relation=rel_name,
+                fn=fn,
+                column=safe_col,
+                alias=alias,
+                callback=callback,
+            )
+        )
+        return self
+
+    def with_count(
+        self,
+        *relations: str | Mapping[str, Callable[[ModelQueryBuilder[Any]], Any] | None],
+    ) -> ModelQueryBuilder[T]:
+        """Add subquery COUNT(*) columns for the specified relationships without loading records."""
+        return self._with_aggregate_entries("count", "count", relations)
+
+    def with_exists(
+        self,
+        *relations: str | Mapping[str, Callable[[ModelQueryBuilder[Any]], Any] | None],
+    ) -> ModelQueryBuilder[T]:
+        """Add subquery EXISTS(...) boolean columns for the specified relationships."""
+        return self._with_aggregate_entries("exists", "exists", relations)
+
+    def with_sum(
+        self,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[T]:
+        """Add a subquery SUM(column) aggregate for the specified relationship."""
+        return self._with_column_aggregate("sum", relation, column, callback)
+
+    def with_avg(
+        self,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[T]:
+        """Add a subquery AVG(column) aggregate for the specified relationship."""
+        return self._with_column_aggregate("avg", relation, column, callback)
+
+    def with_min(
+        self,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[T]:
+        """Add a subquery MIN(column) aggregate for the specified relationship."""
+        return self._with_column_aggregate("min", relation, column, callback)
+
+    def with_max(
+        self,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[T]:
+        """Add a subquery MAX(column) aggregate for the specified relationship."""
+        return self._with_column_aggregate("max", relation, column, callback)
+
+    def with_where_has(
+        self,
+        relation: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+        operator: str = ">=",
+        count: int = 1,
+    ) -> ModelQueryBuilder[T]:
+        """Filter parents by relationship existence/constraints and eager-load the same constraint."""
+        self.where_has(relation, callback, operator, count)
+        clean_relation = relation.strip()
+        if "." in clean_relation:
+            parts = [part.strip() for part in clean_relation.split(".")]
+            for i in range(1, len(parts)):
+                prefix = ".".join(parts[:i])
+                tail = ".".join(parts[i:])
+                self._register_eager_path(
+                    prefix,
+                    _make_intermediate_where_has_constraint(
+                        tail, callback, operator, count
+                    ),
+                )
+        if callback is not None:
+            return self.with_({clean_relation: callback})
+        return self.with_(clean_relation)
 
     def limit(self, value: int) -> ModelQueryBuilder[T]:
         self.builder.limit(value)
@@ -697,29 +1191,54 @@ class ModelQueryBuilder[T: Model]:
         return self
 
     async def count(self, column: str = "*") -> int:
-        return await self.builder.count(column)
+        target_col = "*" if column == "*" else self._qualify_column_if_pivoted(column)
+        return await self._qualified_builder().count(target_col)
 
     async def exists(self) -> bool:
-        return await self.builder.exists()
+        return await self._qualified_builder().exists()
 
     async def sum(self, column: str) -> Any:
-        return await self.builder.sum(column)
+        return await self._qualified_builder().sum(
+            self._qualify_column_if_pivoted(column)
+        )
 
     async def min(self, column: str) -> Any:
-        return await self.builder.min(column)
+        return await self._qualified_builder().min(
+            self._qualify_column_if_pivoted(column)
+        )
 
     async def max(self, column: str) -> Any:
-        return await self.builder.max(column)
+        return await self._qualified_builder().max(
+            self._qualify_column_if_pivoted(column)
+        )
 
     async def avg(self, column: str) -> Any:
-        return await self.builder.avg(column)
+        return await self._qualified_builder().avg(
+            self._qualify_column_if_pivoted(column)
+        )
 
-    async def get(self) -> list[T]:
-        rows = await self.builder.get()
-        instances: list[T] = []
+    async def get(self) -> ModelCollection[T]:
+        rows = await self._compiled_builder().get()
+        instances: ModelCollection[T] = ModelCollection()
+        pivot_spec = self._pivot_spec
 
         for row in rows:
+            pivot_attrs = (
+                _pop_pivot_attrs_from_row(row, pivot_spec)
+                if pivot_spec is not None
+                else None
+            )
             inst = self.model_cls._hydrate(row)
+            if pivot_spec is not None and pivot_attrs is not None:
+                _attach_pivot_attrs(
+                    inst,
+                    pivot_spec.accessor,
+                    pivot_attrs,
+                    explicit_accessor=pivot_spec.explicit_accessor,
+                )
+            if self._chaperone_spec is not None:
+                parent_inst, inverse_name = self._chaperone_spec
+                _hydrate_chaperone(parent_inst, inst, inverse_name)
             instances.append(inst)
 
         if self._eager_loads and instances:
@@ -738,9 +1257,45 @@ class ModelQueryBuilder[T: Model]:
             raise ModelNotFoundError(model=self.model_cls)
         return instance
 
+    def _projection_builder_for_aggregates(
+        self, columns: Sequence[str]
+    ) -> QueryBuilder:
+        agg_aliases = {spec.alias for spec in self._with_aggregates}
+        base = self._qualified_builder()
+        proj = base.clone() if base is self.builder else base
+        if not proj._distinct:
+            selected_cols: list[Any] = []
+            for col in columns:
+                col_leaf = col.split(".")[-1]
+                if col_leaf not in agg_aliases:
+                    q_col = self._qualify_column_if_pivoted(col)
+                    if q_col not in selected_cols:
+                        selected_cols.append(q_col)
+            proj._columns = selected_cols
+        elif proj._columns != ["*"]:
+            for col in columns:
+                col_leaf = col.split(".")[-1]
+                if col_leaf not in agg_aliases:
+                    q_col = self._qualify_column_if_pivoted(col)
+                    if q_col not in proj._columns:
+                        proj._columns.append(q_col)
+        for idx, spec in enumerate(self._with_aggregates):
+            proj._columns.append(self._compile_aggregate_subquery(spec, idx))
+        return proj
+
     async def value(self, column: str) -> Any | None:
         """Fetch the value of a single column from the first matching row."""
-        return await self.builder.value(column)
+        if not self._with_aggregates:
+            return await self._qualified_builder().value(
+                self._qualify_column_if_pivoted(column)
+            )
+        self.builder._ensure_not_union("value")
+        col = validate_identifier(column, allow_dotted=True, allow_wildcard=False)
+        col_name = col.split(".")[-1]
+        row = await self._projection_builder_for_aggregates([col]).limit(1).first()
+        if row is None:
+            return None
+        return row.get(col_name, row.get(col))
 
     @overload
     async def pluck(self, column: str, key: None = None) -> list[Any]: ...
@@ -752,7 +1307,25 @@ class ModelQueryBuilder[T: Model]:
         self, column: str, key: str | None = None
     ) -> list[Any] | dict[Any, Any]:
         """Retrieve an array or dictionary of values for a single column."""
-        return await self.builder.pluck(column, key=key)
+        if not self._with_aggregates:
+            q_col = self._qualify_column_if_pivoted(column)
+            if key is None:
+                return await self._qualified_builder().pluck(q_col)
+            q_key = self._qualify_column_if_pivoted(key)
+            return await self._qualified_builder().pluck(q_col, key=q_key)
+        self.builder._ensure_not_union("pluck")
+        col = validate_identifier(column, allow_dotted=True, allow_wildcard=False)
+        col_name = col.split(".")[-1]
+        if key is not None:
+            k_col = validate_identifier(key, allow_dotted=True, allow_wildcard=False)
+            k_name = k_col.split(".")[-1]
+            rows = await self._projection_builder_for_aggregates([col, k_col]).get()
+            return {
+                r.get(k_name, r.get(k_col)): r.get(col_name, r.get(col))
+                for r in rows
+            }
+        rows = await self._projection_builder_for_aggregates([col]).get()
+        return [r.get(col_name, r.get(col)) for r in rows]
 
     async def increment(
         self, column: str, amount: float = 1, extra: Mapping[str, Any] | None = None
@@ -895,7 +1468,7 @@ class ModelQueryBuilder[T: Model]:
             ):
                 count_builder.builder._columns = list(count_builder.builder._groups)
 
-            inner_sql, inner_bindings = count_builder.builder.to_sql(1)
+            inner_sql, inner_bindings = count_builder._compiled_builder().to_sql(1)
             count_sql = f"SELECT COUNT(*) AS total FROM ({inner_sql}) AS grouped_results"
             conn = await count_builder.builder._connection()
             try:
@@ -989,23 +1562,173 @@ class ModelQueryBuilder[T: Model]:
     async def delete(self) -> str:
         return await self.builder.delete()
 
+    def _prepare_relation_subquery(
+        self,
+        rel: Relation[Any],
+        rel_name: str,
+        sub_mqb: ModelQueryBuilder[Any],
+        *,
+        outer_table: str,
+        sub_table: str,
+    ) -> tuple[str, str]:
+        owner_cls = self.model_cls
+        target_cls = rel.get_target_model()
+        if isinstance(rel, (HasOne, HasMany)):
+            fk = validate_identifier(
+                rel.foreign_key or f"{snake_case(owner_cls.__name__)}_id",
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            local_key = validate_identifier(
+                rel._resolve_local_key(owner_cls),
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            return f"{outer_table}.{local_key}", f"{sub_table}.{fk}"
+        if isinstance(rel, BelongsTo):
+            rel_attr = rel.name or rel_name
+            fk = validate_identifier(
+                rel.foreign_key or f"{snake_case(rel_attr)}_id",
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            owner_key = validate_identifier(
+                rel._resolve_owner_key(target_cls),
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            return f"{outer_table}.{fk}", f"{sub_table}.{owner_key}"
+        if isinstance(rel, BelongsToMany):
+            parent_key = validate_identifier(
+                rel._resolve_parent_key(owner_cls),
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            related_key = validate_identifier(
+                rel._resolve_related_key(target_cls),
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            pivot_table = validate_identifier(
+                rel._resolve_pivot_table(owner_cls),
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            fpk = validate_identifier(
+                rel.foreign_pivot_key or f"{snake_case(owner_cls.__name__)}_id",
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            rpk = validate_identifier(
+                rel.related_pivot_key or f"{snake_case(target_cls.__name__)}_id",
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            sub_mqb.builder.join(
+                pivot_table,
+                f"{sub_table}.{related_key}",
+                "=",
+                f"{pivot_table}.{rpk}",
+            )
+            return f"{outer_table}.{parent_key}", f"{pivot_table}.{fpk}"
+        raise TypeError(
+            f"Unsupported relation type '{type(rel).__name__}' for relation queries."
+        )
+
+    def _compile_aggregate_subquery(
+        self, spec: _RelationAggregateSpec, idx: int
+    ) -> _SelectSubquery:
+        rel = self._resolve_relation(spec.relation)
+        owner_cls = self.model_cls
+        outer_ref_table = self.builder._table_alias or owner_cls.__table__
+        target_cls = rel.get_target_model()
+        target_table = target_cls.__table__
+
+        sub_qb = target_cls.query()
+        if target_table == outer_ref_table:
+            sub_alias = f"__sp_agg_{idx}"
+            sub_qb.builder._table_alias = sub_alias
+            sub_table_ref = sub_alias
+        else:
+            sub_table_ref = target_table
+
+        owner_col, sub_link_col = self._prepare_relation_subquery(
+            rel,
+            spec.relation,
+            sub_qb,
+            outer_table=outer_ref_table,
+            sub_table=sub_table_ref,
+        )
+        sub_qb.where_column(sub_link_col, "=", owner_col)
+
+        target_fields = target_cls.__fields__
+        needs_alias_rewrite = sub_table_ref != target_table
+        needs_bare_qualify = needs_alias_rewrite or isinstance(rel, BelongsToMany)
+        target_prefix = f"{target_table}."
+
+        def _rewrite_inner_col(col: str) -> str:
+            if needs_alias_rewrite and col.startswith(target_prefix):
+                return f"{sub_table_ref}.{col[len(target_prefix):]}"
+            if needs_bare_qualify and "." not in col and col in target_fields:
+                return f"{sub_table_ref}.{col}"
+            return col
+
+        mod_probe = target_cls.query()
+        rel._apply_modifiers(
+            mod_probe,
+            owner_cls=owner_cls,
+            include_select=False,
+            include_order=False,
+            include_limit=False,
+        )
+        if needs_bare_qualify:
+            mod_probe.builder._rewrite_column_references(_rewrite_inner_col)
+        sub_qb._merge_constraints_from(
+            mod_probe,
+            include_select=False,
+            include_order=False,
+            include_limit=False,
+        )
+
+        if spec.callback is not None:
+            probe = target_cls.query()
+            res = spec.callback(probe)
+            if isinstance(res, ModelQueryBuilder):
+                probe = res
+            if needs_bare_qualify:
+                probe.builder._rewrite_column_references(_rewrite_inner_col)
+            sub_qb._merge_constraints_from(
+                probe,
+                include_select=False,
+                include_order=False,
+                include_limit=False,
+            )
+
+        sub_qb.builder._order_column = None
+        sub_qb.builder._order_name = None
+        sub_qb.builder._order_random = False
+        sub_qb.builder._limit_value = None
+        sub_qb.builder._offset_value = None
+        sub_qb.builder._lock = None
+        sub_qb._eager_loads.clear()
+
+        if spec.fn == "count":
+            sub_qb.builder.select_raw("COUNT(*)")
+            return _SelectSubquery(sub_qb.builder, alias=spec.alias, exists_mode=False)
+        if spec.fn == "exists":
+            sub_qb.builder.select_raw("1")
+            return _SelectSubquery(sub_qb.builder, alias=spec.alias, exists_mode=True)
+
+        safe_col = validate_identifier(
+            spec.column or "", allow_dotted=False, allow_wildcard=False
+        )
+        quoted_col = quote_identifier(f"{sub_table_ref}.{safe_col}", allow_wildcard=False)
+        sub_qb.builder.select_raw(f"{spec.fn.upper()}({quoted_col})")
+        return _SelectSubquery(sub_qb.builder, alias=spec.alias, exists_mode=False)
+
     def _resolve_relation(self, name: str) -> Relation[Any]:
         """Resolve a defined relation on ``self.model_cls`` (supporting camelCase/snake_case)."""
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("Relation name must be a non-empty string.")
-        clean_name = name.strip()
-        relations = self.model_cls.__relations_config__
-        if clean_name in relations:
-            return relations[clean_name]
-        snake_name = snake_case(clean_name)
-        if snake_name in relations:
-            return relations[snake_name]
-        for rel_name, rel in relations.items():
-            if snake_case(rel_name) == snake_name:
-                return rel
-        raise ValueError(
-            f"Relation '{name}' is not defined on model '{self.model_cls.__name__}'."
-        )
+        return self.model_cls._resolve_relation_config(name)
 
     def _apply_relation_existence(
         self,
@@ -1074,78 +1797,58 @@ class ModelQueryBuilder[T: Model]:
         target_table = target_cls.__table__
 
         base_sub_mqb = target_cls.query()
-
-        if isinstance(rel, (HasOne, HasMany)):
-            fk = validate_identifier(
-                rel.foreign_key or f"{snake_case(owner_cls.__name__)}_id",
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            local_key = validate_identifier(
-                rel._resolve_local_key(owner_cls),
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            owner_col = f"{owner_table}.{local_key}"
-            sub_link_col = f"{target_table}.{fk}"
-        elif isinstance(rel, BelongsTo):
-            rel_attr = rel.name or clean_relation
-            fk = validate_identifier(
-                rel.foreign_key or f"{snake_case(rel_attr)}_id",
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            owner_key = validate_identifier(
-                rel._resolve_owner_key(target_cls),
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            owner_col = f"{owner_table}.{fk}"
-            sub_link_col = f"{target_table}.{owner_key}"
-        elif isinstance(rel, BelongsToMany):
-            parent_key = validate_identifier(
-                rel._resolve_parent_key(owner_cls),
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            related_key = validate_identifier(
-                rel._resolve_related_key(target_cls),
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            pivot_table = validate_identifier(
-                rel._resolve_pivot_table(owner_cls),
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            fpk = validate_identifier(
-                rel.foreign_pivot_key or f"{snake_case(owner_cls.__name__)}_id",
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            rpk = validate_identifier(
-                rel.related_pivot_key or f"{snake_case(target_cls.__name__)}_id",
-                allow_dotted=False,
-                allow_wildcard=False,
-            )
-            owner_col = f"{owner_table}.{parent_key}"
-            sub_link_col = f"{pivot_table}.{fpk}"
-            base_sub_mqb.builder.join(
-                pivot_table,
-                f"{target_table}.{related_key}",
-                "=",
-                f"{pivot_table}.{rpk}",
-            )
-        else:
-            raise TypeError(
-                f"Unsupported relation type '{type(rel).__name__}' for existence queries."
-            )
+        owner_col, sub_link_col = self._prepare_relation_subquery(
+            rel,
+            clean_relation,
+            base_sub_mqb,
+            outer_table=owner_table,
+            sub_table=target_table,
+        )
 
         base_sub_mqb.where_not_null(sub_link_col)
+        is_b2m = isinstance(rel, BelongsToMany)
+        target_fields = target_cls.__fields__
+
+        def _qualify_b2m_col(col: str) -> str:
+            if "." not in col and col in target_fields:
+                return f"{target_table}.{col}"
+            return col
+
+        mod_probe = target_cls.query()
+        rel._apply_modifiers(
+            mod_probe,
+            owner_cls=owner_cls,
+            include_order=False,
+            include_limit=False,
+        )
+        if is_b2m:
+            mod_probe.builder._rewrite_column_references(_qualify_b2m_col)
+        base_sub_mqb._merge_constraints_from(
+            mod_probe,
+            include_select=False,
+            include_order=False,
+            include_limit=False,
+        )
         if callback is not None:
-            res = callback(base_sub_mqb)
+            probe = target_cls.query()
+            res = callback(probe)
             if isinstance(res, ModelQueryBuilder):
-                base_sub_mqb = res
+                probe = res
+            if is_b2m:
+                probe.builder._rewrite_column_references(_qualify_b2m_col)
+            base_sub_mqb._merge_constraints_from(
+                probe,
+                include_select=False,
+                include_order=False,
+                include_limit=False,
+            )
+
+        base_sub_mqb.builder._order_column = None
+        base_sub_mqb.builder._order_name = None
+        base_sub_mqb.builder._order_random = False
+        base_sub_mqb.builder._limit_value = None
+        base_sub_mqb.builder._offset_value = None
+        base_sub_mqb.builder._lock = None
 
         all_sub_mqb = base_sub_mqb.clone()
         all_sub_mqb.builder.select(sub_link_col)
@@ -1255,35 +1958,235 @@ class ModelQueryBuilder[T: Model]:
         """Add an OR negated constrained relationship existence condition."""
         return self.where_doesnt_have(relation, callback, boolean="OR")
 
-    def __await__(self) -> Generator[Any, None, list[T]]:
+    def _resolve_attached_relation(
+        self, target_cls: type[Model], relation: str | None
+    ) -> Relation[Any]:
+        if relation is not None:
+            rel = self._resolve_relation(relation)
+            rel_target = rel.get_target_model()
+            if not issubclass(target_cls, rel_target):
+                raise TypeError(
+                    f"Relation '{relation}' on {self.model_cls.__name__} targets "
+                    f"{rel_target.__name__}, not {target_cls.__name__}."
+                )
+            return rel
+
+        candidates: list[Relation[Any]] = []
+        fallback_candidates: list[Relation[Any]] = []
+        for rel in self.model_cls.__relations_config__.values():
+            try:
+                rel_target = rel.get_target_model()
+            except RuntimeError:
+                continue
+            if not issubclass(target_cls, rel_target):
+                continue
+            if isinstance(rel, (BelongsTo, BelongsToMany)):
+                candidates.append(rel)
+            else:
+                fallback_candidates.append(rel)
+
+        pool = candidates if candidates else fallback_candidates
+        if not pool:
+            raise ValueError(
+                f"No relationship on {self.model_cls.__name__} targets {target_cls.__name__}."
+            )
+        if len(pool) == 1:
+            return pool[0]
+
+        singular = snake_case(target_cls.__name__)
+        plural = pluralize(singular)
+        for preferred in (singular, plural):
+            for rel in pool:
+                if rel.name == preferred:
+                    return rel
+
+        names = ", ".join(rel.name for rel in pool)
+        raise ValueError(
+            f"Multiple relationships on {self.model_cls.__name__} target "
+            f"{target_cls.__name__} ({names}); pass an explicit 'relation' name."
+        )
+
+    def where_attached_to(
+        self,
+        model_or_models: Model | Sequence[Model],
+        relation: str | None = None,
+        *,
+        boolean: str = "AND",
+    ) -> ModelQueryBuilder[T]:
+        """Filter records attached to the given related model or sequence of models."""
+        boolean_upper = boolean.strip().upper()
+        if boolean_upper not in {"AND", "OR"}:
+            raise ValueError(f"Unsupported boolean operator: {boolean!r}")
+
+        if isinstance(model_or_models, Model):
+            models: list[Model] = [model_or_models]
+        elif (
+            isinstance(model_or_models, Sequence)
+            and not isinstance(model_or_models, (str, bytes, bytearray, memoryview))
+        ):
+            models = list(model_or_models)
+        else:
+            raise TypeError(
+                f"where_attached_to() expects a Model or sequence of Models, "
+                f"got {type(model_or_models).__name__}."
+            )
+
+        if not models:
+            self.builder.where_raw("1 = 0", boolean=boolean_upper)
+            return self
+
+        first_cls = models[0].__class__
+        for item in models:
+            if not isinstance(item, Model):
+                raise TypeError(
+                    f"where_attached_to() items must be Model instances, got {type(item).__name__}."
+                )
+            if item.__class__ is not first_cls:
+                raise TypeError(
+                    "where_attached_to() requires all models in the sequence to have the same Model type."
+                )
+
+        rel = self._resolve_attached_relation(first_cls, relation)
+        if isinstance(rel, BelongsTo):
+            fk = validate_identifier(
+                rel.foreign_key or f"{snake_case(rel.name)}_id",
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            owner_key = validate_identifier(
+                rel._resolve_owner_key(first_cls),
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            keys = list(
+                dict.fromkeys(
+                    getattr(m, owner_key, None)
+                    for m in models
+                    if getattr(m, owner_key, None) is not None
+                )
+            )
+            if not keys:
+                self.builder.where_raw("1 = 0", boolean=boolean_upper)
+                return self
+            if not rel._query_modifiers:
+                col_ref = f"{self.model_cls.__table__}.{fk}"
+                self.builder.where_in(col_ref, keys, boolean=boolean_upper)
+                return self
+            return self.where_has(
+                rel.name,
+                lambda q: q.where_in(f"{first_cls.__table__}.{owner_key}", keys),
+                boolean=boolean_upper,
+            )
+
+        if isinstance(rel, BelongsToMany):
+            related_key = validate_identifier(
+                rel._resolve_related_key(first_cls),
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            keys = list(
+                dict.fromkeys(
+                    getattr(m, related_key, None)
+                    for m in models
+                    if getattr(m, related_key, None) is not None
+                )
+            )
+            if not keys:
+                self.builder.where_raw("1 = 0", boolean=boolean_upper)
+                return self
+            return self.where_has(
+                rel.name,
+                lambda q: q.where_in(f"{first_cls.__table__}.{related_key}", keys),
+                boolean=boolean_upper,
+            )
+
+        if isinstance(rel, (HasOne, HasMany)):
+            child_key = validate_identifier(
+                getattr(first_cls, "__primary_key__", "id"),
+                allow_dotted=False,
+                allow_wildcard=False,
+            )
+            keys = list(
+                dict.fromkeys(
+                    getattr(m, child_key, None)
+                    for m in models
+                    if getattr(m, child_key, None) is not None
+                )
+            )
+            if not keys:
+                self.builder.where_raw("1 = 0", boolean=boolean_upper)
+                return self
+            return self.where_has(
+                rel.name,
+                lambda q: q.where_in(f"{first_cls.__table__}.{child_key}", keys),
+                boolean=boolean_upper,
+            )
+
+        raise TypeError(
+            f"Unsupported relation type '{type(rel).__name__}' for where_attached_to()."
+        )
+
+    def or_where_attached_to(
+        self,
+        model_or_models: Model | Sequence[Model],
+        relation: str | None = None,
+    ) -> ModelQueryBuilder[T]:
+        """Add an OR relationship filter matching records attached to the given model(s)."""
+        return self.where_attached_to(model_or_models, relation, boolean="OR")
+
+    def where_relation(
+        self,
+        relation: str,
+        column: str,
+        operator_or_value: Any,
+        value: Any = _MISSING,
+        *,
+        boolean: str = "AND",
+    ) -> ModelQueryBuilder[T]:
+        """Shorthand for filtering a relationship by a single column condition."""
+        if value is _MISSING:
+            return self.where_has(
+                relation,
+                lambda q: q.where(column, operator_or_value),
+                boolean=boolean,
+            )
+        return self.where_has(
+            relation,
+            lambda q: q.where(column, operator_or_value, value),
+            boolean=boolean,
+        )
+
+    def or_where_relation(
+        self,
+        relation: str,
+        column: str,
+        operator_or_value: Any,
+        value: Any = _MISSING,
+    ) -> ModelQueryBuilder[T]:
+        """Add an OR shorthand relationship filter for a single column condition."""
+        return self.where_relation(
+            relation, column, operator_or_value, value, boolean="OR"
+        )
+
+    def __await__(self) -> Generator[Any, None, ModelCollection[T]]:
         return self.get().__await__()
 
     async def _load_relations(self, instances: list[T]) -> None:
         if not instances or not self._eager_loads:
             return
 
-        # Group eager loads by top-level relation name
-        tree: dict[str, list[str]] = {}
-        for path in self._eager_loads:
-            parts = path.split(".", 1)
-            top = parts[0]
-            sub = parts[1] if len(parts) > 1 else None
-            tree.setdefault(top, [])
-            if sub:
-                tree[top].append(sub)
+        for top_name, node in self._eager_loads.items():
+            relation = self._resolve_relation(top_name)
+            await relation.eager_load(
+                instances,
+                columns=node.columns,
+                constraints=node.constraints,
+            )
 
-        for top_name, sub_paths in tree.items():
-            relation = self.model_cls.__relations_config__.get(top_name)
-            if not relation:
-                raise ValueError(
-                    f"Relation '{top_name}' not found on model {self.model_cls.__name__}"
-                )
-            await relation.eager_load(instances)
-
-            if sub_paths:
+            if node.children:
                 related_items: list[Model] = []
                 for inst in instances:
-                    val = inst._loaded_relations.get(top_name)
+                    val = inst._loaded_relations.get(relation.name)
                     if isinstance(val, list):
                         related_items.extend(
                             item for item in val if isinstance(item, Model)
@@ -1294,7 +2197,7 @@ class ModelQueryBuilder[T: Model]:
                 if related_items:
                     target_model = relation.get_target_model()
                     sub_builder = target_model.query()
-                    sub_builder._eager_loads = sub_paths
+                    _merge_eager_load_tree(sub_builder._eager_loads, node.children)
                     await sub_builder._load_relations(related_items)
 
 
@@ -1325,6 +2228,7 @@ class Model:
     __guarded__: ClassVar[set[str] | list[str] | tuple[str, ...] | None] = None
     __hidden__: ClassVar[set[str] | list[str] | tuple[str, ...]] = ()
     __factory__: ClassVar[type[Factory[Any]] | None] = None
+    _is_swiftpy_model: ClassVar[bool] = True
     strict_events: ClassVar[bool] = False
     prevent_lazy_loading: ClassVar[bool] = False
 
@@ -1507,6 +2411,8 @@ class Model:
         inst._modified_keys = set()
         inst._temp_visible = set()
         inst._temp_hidden = set()
+        inst._extra_attributes = {}
+        inst._pivots = {}
 
         for name in cls.__fields__:
             if name in row:
@@ -1520,6 +2426,7 @@ class Model:
 
         for name, val in row.items():
             if name not in cls.__fields__:
+                inst._extra_attributes[name] = val
                 setattr(inst, name, val)
 
         inst._mark_persisted(row.keys())
@@ -1533,6 +2440,8 @@ class Model:
         self._modified_keys: set[str] = set()
         self._temp_visible: set[str] = set()
         self._temp_hidden: set[str] = set()
+        self._extra_attributes: dict[str, Any] = {}
+        self._pivots: dict[str, Any] = {}
 
         for name in self.__fields__:
             if name in self.__field_factories__:
@@ -1796,18 +2705,86 @@ class Model:
         """Lock matching rows for update inside a transaction."""
         return cls.query().lock_for_update()
 
+    @overload
     @classmethod
     def where(
-        cls, column: str, operator_or_value: Any, value: Any = _MISSING
+        cls,
+        column: Callable[[ModelQueryBuilder[Self]], Any],
+        /,
+        *,
+        boolean: str = "AND",
+    ) -> ModelQueryBuilder[Self]: ...
+
+    @overload
+    @classmethod
+    def where(
+        cls,
+        column: str,
+        operator_or_value: Any,
+        value: Any = _MISSING,
+        *,
+        boolean: str = "AND",
+    ) -> ModelQueryBuilder[Self]: ...
+
+    @classmethod
+    def where(
+        cls,
+        column: str | Callable[[ModelQueryBuilder[Self]], Any],
+        operator_or_value: Any = _MISSING,
+        value: Any = _MISSING,
+        *,
+        boolean: str = "AND",
     ) -> ModelQueryBuilder[Self]:
-        """Add a basic where clause to the query."""
-        return cls.query().where(column, operator_or_value, value)
+        """Add a basic where clause or grouped WHERE callback to the query."""
+        if callable(column):
+            if operator_or_value is not _MISSING or value is not _MISSING:
+                raise TypeError(
+                    "where(callback) does not accept operator or value arguments."
+                )
+            return cls.query().where(column, boolean=boolean)
+        if operator_or_value is _MISSING:
+            raise TypeError(
+                "where() missing required positional argument: 'operator_or_value'."
+            )
+        if value is _MISSING:
+            return cls.query().where(column, operator_or_value, boolean=boolean)
+        return cls.query().where(column, operator_or_value, value, boolean=boolean)
+
+    @overload
+    @classmethod
+    def or_where(
+        cls,
+        column: Callable[[ModelQueryBuilder[Self]], Any],
+        /,
+    ) -> ModelQueryBuilder[Self]: ...
+
+    @overload
+    @classmethod
+    def or_where(
+        cls,
+        column: str,
+        operator_or_value: Any,
+        value: Any = _MISSING,
+    ) -> ModelQueryBuilder[Self]: ...
 
     @classmethod
     def or_where(
-        cls, column: str, operator_or_value: Any, value: Any = _MISSING
+        cls,
+        column: str | Callable[[ModelQueryBuilder[Self]], Any],
+        operator_or_value: Any = _MISSING,
+        value: Any = _MISSING,
     ) -> ModelQueryBuilder[Self]:
-        """Add an OR WHERE clause to the query."""
+        """Add an OR WHERE clause or grouped OR WHERE callback to the query."""
+        if callable(column):
+            if operator_or_value is not _MISSING or value is not _MISSING:
+                raise TypeError(
+                    "or_where(callback) does not accept operator or value arguments."
+                )
+            return cls.query().or_where(column)
+        if operator_or_value is _MISSING:
+            raise TypeError(
+                "or_where() missing required positional argument: 'operator_or_value'."
+            )
         if value is _MISSING:
             return cls.query().or_where(column, operator_or_value)
         return cls.query().or_where(column, operator_or_value, value)
@@ -2353,9 +3330,81 @@ class Model:
         return await cls.query().upsert(values, unique_by, update_columns=update_columns)
 
     @classmethod
-    def with_(cls, *relations: str) -> ModelQueryBuilder[Self]:
-        """Eager-load specified relationships."""
+    def with_(
+        cls,
+        *relations: str
+        | Sequence[str]
+        | Mapping[str, Callable[[ModelQueryBuilder[Any]], Any] | None],
+    ) -> ModelQueryBuilder[Self]:
+        """Eager-load relationships, optionally selecting specific columns or applying constraints."""
         return cls.query().with_(*relations)
+
+    @classmethod
+    def with_count(
+        cls,
+        *relations: str | Mapping[str, Callable[[ModelQueryBuilder[Any]], Any] | None],
+    ) -> ModelQueryBuilder[Self]:
+        """Add subquery COUNT(*) columns for the specified relationships."""
+        return cls.query().with_count(*relations)
+
+    @classmethod
+    def with_exists(
+        cls,
+        *relations: str | Mapping[str, Callable[[ModelQueryBuilder[Any]], Any] | None],
+    ) -> ModelQueryBuilder[Self]:
+        """Add subquery EXISTS(...) boolean columns for the specified relationships."""
+        return cls.query().with_exists(*relations)
+
+    @classmethod
+    def with_sum(
+        cls,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[Self]:
+        """Add a subquery SUM(column) aggregate for the specified relationship."""
+        return cls.query().with_sum(relation, column, callback)
+
+    @classmethod
+    def with_avg(
+        cls,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[Self]:
+        """Add a subquery AVG(column) aggregate for the specified relationship."""
+        return cls.query().with_avg(relation, column, callback)
+
+    @classmethod
+    def with_min(
+        cls,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[Self]:
+        """Add a subquery MIN(column) aggregate for the specified relationship."""
+        return cls.query().with_min(relation, column, callback)
+
+    @classmethod
+    def with_max(
+        cls,
+        relation: str,
+        column: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+    ) -> ModelQueryBuilder[Self]:
+        """Add a subquery MAX(column) aggregate for the specified relationship."""
+        return cls.query().with_max(relation, column, callback)
+
+    @classmethod
+    def with_where_has(
+        cls,
+        relation: str,
+        callback: Callable[[ModelQueryBuilder[Any]], Any] | None = None,
+        operator: str = ">=",
+        count: int = 1,
+    ) -> ModelQueryBuilder[Self]:
+        """Filter parents by relationship existence/constraints and eager-load the same constraint."""
+        return cls.query().with_where_has(relation, callback, operator, count)
 
     @classmethod
     def has(
@@ -2450,7 +3499,57 @@ class Model:
         return cls.query().or_where_doesnt_have(relation, callback)
 
     @classmethod
-    async def all(cls) -> list[Self]:
+    def where_attached_to(
+        cls,
+        model_or_models: Model | Sequence[Model],
+        relation: str | None = None,
+        *,
+        boolean: str = "AND",
+    ) -> ModelQueryBuilder[Self]:
+        """Filter records attached to the given related model or sequence of models."""
+        return cls.query().where_attached_to(
+            model_or_models, relation, boolean=boolean
+        )
+
+    @classmethod
+    def or_where_attached_to(
+        cls,
+        model_or_models: Model | Sequence[Model],
+        relation: str | None = None,
+    ) -> ModelQueryBuilder[Self]:
+        """Add an OR relationship filter matching records attached to the given model(s)."""
+        return cls.query().or_where_attached_to(model_or_models, relation)
+
+    @classmethod
+    def where_relation(
+        cls,
+        relation: str,
+        column: str,
+        operator_or_value: Any,
+        value: Any = _MISSING,
+        *,
+        boolean: str = "AND",
+    ) -> ModelQueryBuilder[Self]:
+        """Shorthand for filtering a relationship by a single column condition."""
+        return cls.query().where_relation(
+            relation, column, operator_or_value, value, boolean=boolean
+        )
+
+    @classmethod
+    def or_where_relation(
+        cls,
+        relation: str,
+        column: str,
+        operator_or_value: Any,
+        value: Any = _MISSING,
+    ) -> ModelQueryBuilder[Self]:
+        """Add an OR shorthand relationship filter for a single column condition."""
+        return cls.query().or_where_relation(
+            relation, column, operator_or_value, value
+        )
+
+    @classmethod
+    async def all(cls) -> ModelCollection[Self]:
         """Retrieve all model instances."""
         return await cls.query().get()
 
@@ -2622,6 +3721,21 @@ class Model:
                 )
         data.update(kwargs)
         return data
+
+    @staticmethod
+    def _extract_explicit_create_keys(
+        args: tuple[Mapping[str, Any] | BaseSchema, ...],
+        kwargs: dict[str, Any],
+    ) -> set[str]:
+        """Return attribute keys explicitly provided by the caller (excluding unset schema defaults)."""
+        explicit: set[str] = set(kwargs.keys())
+        if args:
+            first = args[0]
+            if _is_schema_instance(first):
+                explicit.update(first.to_dict(exclude_unset=True).keys())
+            elif isinstance(first, Mapping):
+                explicit.update(first.keys())
+        return explicit
 
     @classmethod
     async def create(
@@ -2816,8 +3930,47 @@ class Model:
             "deleted", self, is_after_event=True
         )
 
-    async def refresh(self) -> Self:
-        """Reload the model attributes from the database."""
+    @staticmethod
+    def _collect_loaded_relation_paths(
+        model: Model, seen: frozenset[int]
+    ) -> list[str]:
+        branch_seen = seen | {id(model)}
+        paths: list[str] = []
+        for rel_name, rel_val in model._loaded_relations.items():
+            if rel_name not in model.__relations_config__:
+                continue
+            nested_models: list[Model] = []
+            if isinstance(rel_val, Model):
+                if id(rel_val) in branch_seen:
+                    continue
+                nested_models.append(rel_val)
+            elif isinstance(rel_val, list):
+                if rel_val and all(
+                    isinstance(item, Model) and id(item) in branch_seen
+                    for item in rel_val
+                ):
+                    continue
+                for item in rel_val:
+                    if isinstance(item, Model) and id(item) not in branch_seen:
+                        nested_models.append(item)
+
+            child_subpaths: list[str] = []
+            for child in nested_models:
+                for sub in Model._collect_loaded_relation_paths(child, branch_seen):
+                    if sub not in child_subpaths:
+                        child_subpaths.append(sub)
+
+            if child_subpaths:
+                for sub in child_subpaths:
+                    full_path = f"{rel_name}.{sub}"
+                    if full_path not in paths:
+                        paths.append(full_path)
+            elif rel_name not in paths:
+                paths.append(rel_name)
+        return paths
+
+    async def refresh(self, *, with_relations: bool = True) -> Self:
+        """Reload model attributes and optionally any previously loaded relationships from the database."""
         pk = self.get_primary_key()
         if not self._exists or pk is None:
             raise RuntimeError(f"Cannot refresh unsaved {self.__class__.__name__}.")
@@ -2829,13 +3982,45 @@ class Model:
                 f"{self.__primary_key__}={pk} no longer exists."
             )
 
+        loaded_rel_paths = (
+            self._collect_loaded_relation_paths(self, frozenset())
+            if with_relations
+            else []
+        )
+
         for k, v in refreshed.get_attributes().items():
             setattr(self, k, v)
 
         self._original = dict(refreshed._original)
         self._init_keys = set(refreshed._init_keys)
         self._modified_keys.clear()
-        self._loaded_relations.clear()
+        for extra_key in list(self._extra_attributes):
+            if extra_key not in self.__fields__ and extra_key in self.__dict__:
+                del self.__dict__[extra_key]
+        self._extra_attributes.clear()
+
+        if with_relations:
+            for rel_name in list(self._loaded_relations):
+                if (
+                    rel_name not in self.__relations_config__
+                    and rel_name not in self.__fields__
+                    and rel_name in self.__dict__
+                ):
+                    del self.__dict__[rel_name]
+            for accessor in list(self._pivots):
+                if (
+                    accessor not in self.__fields__
+                    and accessor not in self.__relations_config__
+                    and accessor in self.__dict__
+                ):
+                    del self.__dict__[accessor]
+            self._pivots.clear()
+            self._loaded_relations.clear()
+
+            if loaded_rel_paths:
+                reloader = self.__class__.query().with_(*loaded_rel_paths)
+                await reloader._load_relations([self])
+
         return self
 
     async def increment(
@@ -2857,7 +4042,7 @@ class Model:
                 f"Cannot increment unsaved or primary-key-less model [{self.__class__.__name__}]."
             )
         await self.__class__.query().where(pk_name, pk_val).increment(column, amount, extra=extra)
-        await self.refresh()
+        await self.refresh(with_relations=False)
 
     async def decrement(
         self, column: str, amount: float = 1, extra: Mapping[str, Any] | None = None
@@ -2878,7 +4063,15 @@ class Model:
                 f"Cannot decrement unsaved or primary-key-less model [{self.__class__.__name__}]."
             )
         await self.__class__.query().where(pk_name, pk_val).decrement(column, amount, extra=extra)
-        await self.refresh()
+        await self.refresh(with_relations=False)
+
+    def get_pivot(self, accessor: str = "pivot") -> Pivot | None:
+        """Return the hydrated Pivot container for a BelongsToMany relation, or None."""
+        return self._pivots.get(accessor)
+
+    def get_extra(self, name: str, default: Any = None) -> Any:
+        """Return a dynamically selected or aggregate attribute (e.g. from with_count()), or default."""
+        return self._extra_attributes.get(name, default)
 
     def get_primary_key(self) -> Any:
         """Return the value of the primary key field."""
@@ -2892,46 +4085,156 @@ class Model:
                 attrs[f] = getattr(self, f)
         return attrs
 
-    def make_visible(self, *fields: str) -> Self:
+    @classmethod
+    def _resolve_relation_config(cls, name: str) -> Relation[Any]:
+        """Resolve a defined relation on this Model (supporting camelCase/snake_case)."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Relation name must be a non-empty string.")
+        clean_name = name.strip()
+        relations = cls.__relations_config__
+        if clean_name in relations:
+            return relations[clean_name]
+        snake_name = snake_case(clean_name)
+        if snake_name in relations:
+            return relations[snake_name]
+        for rel_name, rel in relations.items():
+            if snake_case(rel_name) == snake_name:
+                return rel
+        raise ValueError(
+            f"Relation '{name}' is not defined on model '{cls.__name__}'."
+        )
+
+    def relation_query(
+        self, name: str
+    ) -> RelationshipQueryBuilder[Any] | SingleRelationshipQueryBuilder[Any]:
+        """Return a fresh scoped relationship query builder regardless of eager-load state."""
+        rel = self.__class__._resolve_relation_config(name)
+        return rel._build_query_builder(self)
+
+    @staticmethod
+    def _flatten_field_args(fields: tuple[str | Sequence[str], ...]) -> list[str]:
+        flattened: list[str] = []
+        for entry in fields:
+            if isinstance(entry, str):
+                flattened.append(entry)
+            elif isinstance(entry, Sequence) and not isinstance(
+                entry, (bytes, bytearray, memoryview)
+            ):
+                for item in entry:
+                    if not isinstance(item, str):
+                        raise TypeError(
+                            f"Field name must be a str, got {type(item).__name__}."
+                        )
+                    flattened.append(item)
+            else:
+                raise TypeError(
+                    f"Field name must be a str or sequence of str, got {type(entry).__name__}."
+                )
+        return flattened
+
+    def make_visible(self, *fields: str | Sequence[str]) -> Self:
         """Temporarily make specified fields visible in to_dict() serialization."""
-        self._temp_visible.update(fields)
-        self._temp_hidden.difference_update(fields)
+        names = self._flatten_field_args(fields)
+        self._temp_visible.update(names)
+        self._temp_hidden.difference_update(names)
         return self
 
-    def make_hidden(self, *fields: str) -> Self:
+    def make_hidden(self, *fields: str | Sequence[str]) -> Self:
         """Temporarily hide specified fields from to_dict() serialization."""
-        self._temp_hidden.update(fields)
-        self._temp_visible.difference_update(fields)
+        names = self._flatten_field_args(fields)
+        self._temp_hidden.update(names)
+        self._temp_visible.difference_update(names)
         return self
 
-    def to_dict(self, include_hidden: bool = False) -> dict[str, Any]:
-        """Convert the model and its loaded relations to a raw dictionary, omitting __hidden__ fields."""
+    def _to_dict_inner(
+        self,
+        *,
+        include_hidden: bool,
+        seen: frozenset[int],
+        extra_visible: frozenset[str] = frozenset(),
+        extra_hidden: frozenset[str] = frozenset(),
+    ) -> dict[str, Any]:
         if include_hidden:
-            hidden: set[str] = set()
+            hidden: set[str] = set(extra_hidden)
         else:
             base_hidden = set(getattr(self, "__hidden__", ()) or ())
             hidden = (base_hidden | self._temp_hidden) - self._temp_visible
+            if extra_visible:
+                hidden.difference_update(extra_visible)
+            if extra_hidden:
+                hidden.update(extra_hidden)
 
         data = {
             k: v for k, v in self.get_attributes().items() if k not in hidden
         }
+        for k, v in getattr(self, "_extra_attributes", {}).items():
+            if k not in hidden:
+                data[k] = v
+        for accessor, pivot in getattr(self, "_pivots", {}).items():
+            if (
+                accessor not in hidden
+                and accessor not in self.__fields__
+                and accessor not in self.__relations_config__
+            ):
+                data[accessor] = (
+                    pivot.to_dict() if hasattr(pivot, "to_dict") else pivot
+                )
+
+        branch_seen = seen | {id(self)}
         for rel_name, rel_value in self._loaded_relations.items():
             if rel_name in hidden:
                 continue
             if isinstance(rel_value, list):
-                data[rel_name] = [
-                    (
-                        item.to_dict(include_hidden=include_hidden)
-                        if isinstance(item, Model)
-                        else item
-                    )
-                    for item in rel_value
-                ]
+                serialized_list: list[Any] = []
+                for item in rel_value:
+                    if isinstance(item, Model):
+                        if id(item) in branch_seen:
+                            continue
+                        serialized_list.append(
+                            item._to_dict_inner(
+                                include_hidden=include_hidden, seen=branch_seen
+                            )
+                        )
+                    else:
+                        serialized_list.append(item)
+                data[rel_name] = serialized_list
             elif isinstance(rel_value, Model):
-                data[rel_name] = rel_value.to_dict(include_hidden=include_hidden)
+                if id(rel_value) in branch_seen:
+                    continue
+                data[rel_name] = rel_value._to_dict_inner(
+                    include_hidden=include_hidden, seen=branch_seen
+                )
             else:
                 data[rel_name] = rel_value
         return data
+
+    def to_dict(
+        self,
+        include_hidden: bool = False,
+        *,
+        visible: str | Sequence[str] | None = None,
+        hidden: str | Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Convert the model and its loaded relations to a dictionary, omitting __hidden__ fields.
+
+        Optional per-call ``visible`` and ``hidden`` overrides apply without mutating the instance.
+        """
+        extra_visible = (
+            frozenset(self._flatten_field_args((visible,)))
+            if visible is not None
+            else frozenset()
+        )
+        extra_hidden = (
+            frozenset(self._flatten_field_args((hidden,)))
+            if hidden is not None
+            else frozenset()
+        )
+        return self._to_dict_inner(
+            include_hidden=include_hidden,
+            seen=frozenset(),
+            extra_visible=extra_visible,
+            extra_hidden=extra_hidden,
+        )
 
     @overload
     def has_many(

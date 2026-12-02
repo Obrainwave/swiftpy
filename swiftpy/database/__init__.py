@@ -9,6 +9,8 @@ from swiftpy.database.exceptions import (
 from swiftpy.database.factories import Factory, FactoryBatch, Fake, Sequence
 from swiftpy.database.migrations.blueprint import Blueprint
 from swiftpy.database.migrations.schema import Schema
+from swiftpy.database.orm.collection import ModelCollection
+from swiftpy.database.orm.relationships import Pivot
 from swiftpy.database.pagination import Paginator, SimplePaginator
 from swiftpy.database.pool import DatabasePool
 from swiftpy.database.query_builder import Query, QueryBuilder, QueryError, escape_like
@@ -29,8 +31,10 @@ __all__ = [
     "Factory",
     "FactoryBatch",
     "Fake",
+    "ModelCollection",
     "ModelNotFoundError",
     "Paginator",
+    "Pivot",
     "Query",
     "QueryBuilder",
     "QueryDumpError",

@@ -360,6 +360,13 @@ class _WhereGroupClause:
     negated: bool = False
 
 
+@dataclass(slots=True, frozen=True)
+class _SelectSubquery:
+    query: QueryBuilder
+    alias: str
+    exists_mode: bool = False
+
+
 _WhereClauseType = (
     _WhereClause
     | _WhereBetweenClause
@@ -385,8 +392,39 @@ def _clone_where_clause(wc: _WhereClauseType) -> _WhereClauseType:
     return wc
 
 
+def _rewrite_where_clause_columns(
+    wc: _WhereClauseType, mapper: Callable[[str], str]
+) -> _WhereClauseType:
+    if isinstance(wc, _WhereClause):
+        return _WhereClause(wc.boolean, mapper(wc.column), wc.operator, wc.value)
+    if isinstance(wc, _WhereBetweenClause):
+        return _WhereBetweenClause(
+            wc.boolean, mapper(wc.column), wc.values, wc.negated
+        )
+    if isinstance(wc, _WhereColumnClause):
+        return _WhereColumnClause(
+            wc.boolean, mapper(wc.first), wc.operator, mapper(wc.second)
+        )
+    if isinstance(wc, _WhereJsonClause):
+        return _WhereJsonClause(
+            wc.boolean,
+            mapper(wc.column),
+            wc.path,
+            wc.kind,
+            wc.operator,
+            wc.value,
+        )
+    if isinstance(wc, _WhereGroupClause):
+        return _WhereGroupClause(
+            wc.boolean,
+            tuple(_rewrite_where_clause_columns(child, mapper) for child in wc.clauses),
+            wc.negated,
+        )
+    return wc
 
-SelectExpression = str | Column | Raw
+
+
+SelectExpression = str | Column | Raw | _SelectSubquery
 
 
 class QueryError(ValueError, RuntimeError):
@@ -425,12 +463,19 @@ class QueryBuilder:
         self._lock: str | None = None
         self._unions: list[tuple[bool, QueryBuilder]] = []
         self._order_name: str | None = None
+        self._table_alias: str | None = None
 
     def clone(self) -> QueryBuilder:
         """Create an independent copy of this QueryBuilder so terminal operations do not mutate it."""
         cloned = QueryBuilder(self._table)
         cloned._columns = [
-            Raw(col.sql, list(col.bindings)) if isinstance(col, Raw) else col
+            Raw(col.sql, list(col.bindings))
+            if isinstance(col, Raw)
+            else (
+                _SelectSubquery(col.query.clone(), col.alias, col.exists_mode)
+                if isinstance(col, _SelectSubquery)
+                else col
+            )
             for col in self._columns
         ]
         cloned._wheres = list(self._wheres)
@@ -456,6 +501,7 @@ class QueryBuilder:
         cloned._lock = self._lock
         cloned._unions = [(all_flag, query.clone()) for all_flag, query in self._unions]
         cloned._order_name = self._order_name
+        cloned._table_alias = self._table_alias
         return cloned
 
     def allow_all(self) -> QueryBuilder:
@@ -472,7 +518,7 @@ class QueryBuilder:
         selected: list[SelectExpression] = []
 
         for column in columns:
-            if isinstance(column, (Column, Raw)):
+            if isinstance(column, (Column, Raw, _SelectSubquery)):
                 selected.append(column)
                 continue
 
@@ -480,6 +526,24 @@ class QueryBuilder:
 
         self._columns = selected
 
+        return self
+
+    def add_select(self, *columns: SelectExpression) -> QueryBuilder:
+        """Append columns or subquery expressions to the existing SELECT projection."""
+        if not columns:
+            return self
+        if self._columns == ["*"]:
+            base_ref = (
+                self._table_alias
+                if self._table_alias is not None
+                else self._table
+            )
+            self._columns = [f"{base_ref}.*"]
+        for column in columns:
+            if isinstance(column, (Column, Raw, _SelectSubquery)):
+                self._columns.append(column)
+            else:
+                self._columns.append(validate_column_identifier(column))
         return self
 
     def distinct(self, *columns: str) -> QueryBuilder:
@@ -656,6 +720,16 @@ class QueryBuilder:
 
         return _WhereClause(bool_op, column, operator, value)
 
+    @overload
+    def where(
+        self,
+        column: Callable[[QueryBuilder], Any],
+        /,
+        *,
+        boolean: str = "AND",
+    ) -> QueryBuilder: ...
+
+    @overload
     def where(
         self,
         column: str,
@@ -663,7 +737,28 @@ class QueryBuilder:
         value: Any = _MISSING,
         *,
         boolean: str = "AND",
+    ) -> QueryBuilder: ...
+
+    def where(
+        self,
+        column: str | Callable[[QueryBuilder], Any],
+        operator_or_value: Any = _MISSING,
+        value: Any = _MISSING,
+        *,
+        boolean: str = "AND",
     ) -> QueryBuilder:
+        if callable(column):
+            if operator_or_value is not _MISSING or value is not _MISSING:
+                raise TypeError(
+                    "where(callback) does not accept operator or value arguments."
+                )
+            return self.where_group(column, boolean=boolean)
+
+        if operator_or_value is _MISSING:
+            raise TypeError(
+                "where() missing required positional argument: 'operator_or_value'."
+            )
+
         if isinstance(column, str) and "->" in column:
             json_clause = self._make_json_where_clause(
                 column, operator_or_value, value, boolean
@@ -1007,13 +1102,38 @@ class QueryBuilder:
         self._where_clauses.append(_WhereRawClause(bool_op, raw))
         return self
 
+    @overload
+    def or_where(
+        self,
+        column: Callable[[QueryBuilder], Any],
+        /,
+    ) -> QueryBuilder: ...
+
+    @overload
     def or_where(
         self,
         column: str,
         operator_or_value: Any,
         value: Any = _MISSING,
+    ) -> QueryBuilder: ...
+
+    def or_where(
+        self,
+        column: str | Callable[[QueryBuilder], Any],
+        operator_or_value: Any = _MISSING,
+        value: Any = _MISSING,
     ) -> QueryBuilder:
-        """Add an OR WHERE clause to the query."""
+        """Add an OR WHERE clause or grouped OR WHERE callback to the query."""
+        if callable(column):
+            if operator_or_value is not _MISSING or value is not _MISSING:
+                raise TypeError(
+                    "or_where(callback) does not accept operator or value arguments."
+                )
+            return self.where_group(column, boolean="OR")
+        if operator_or_value is _MISSING:
+            raise TypeError(
+                "or_where() missing required positional argument: 'operator_or_value'."
+            )
         return self.where(column, operator_or_value, value, boolean="OR")
 
     def where_in(
@@ -1065,7 +1185,7 @@ class QueryBuilder:
         Add a safe LIKE / ILIKE clause that escapes %, _, and \\ wildcards in user input
         and emits an explicit ESCAPE '\\' clause.
         """
-        escaped = escape_like(str(value))
+        escaped = escape_like(value)
         match_mode = match.lower()
         if match_mode == "contains":
             pattern = f"%{escaped}%"
@@ -1191,14 +1311,56 @@ class QueryBuilder:
         Compiles to:
             WHERE "status" = $1 AND ("role" = $2 OR "role" = $3) AND "age" >= $4
         """
+        if not callable(callback):
+            raise TypeError("WHERE group callback must be callable.")
+        if inspect.iscoroutinefunction(callback):
+            raise TypeError("WHERE group callback must be synchronous.")
         bool_op = _validate_boolean(boolean, context="WHERE")
         sub_builder = QueryBuilder(self._table)
-        callback(sub_builder)
+        res = callback(sub_builder)
+        if isinstance(res, QueryBuilder):
+            sub_builder = res
         if sub_builder._where_clauses:
             self._where_clauses.append(
                 _WhereGroupClause(bool_op, tuple(sub_builder._where_clauses))
             )
         return self
+
+    def _merge_where_group_from(
+        self, other: QueryBuilder, *, boolean: str = "AND"
+    ) -> None:
+        """Append all WHERE clauses from ``other`` as a single parenthesized group."""
+        if other._where_clauses:
+            bool_op = _validate_boolean(boolean, context="WHERE")
+            cloned_clauses = tuple(
+                _clone_where_clause(wc) for wc in other._where_clauses
+            )
+            if (
+                len(cloned_clauses) == 1
+                and isinstance(cloned_clauses[0], _WhereGroupClause)
+                and not cloned_clauses[0].negated
+            ):
+                self._where_clauses.append(
+                    _WhereGroupClause(bool_op, cloned_clauses[0].clauses)
+                )
+            else:
+                self._where_clauses.append(_WhereGroupClause(bool_op, cloned_clauses))
+
+    def _rewrite_column_references(self, mapper: Callable[[str], str]) -> None:
+        """Rewrite column identifiers across WHERE, ORDER BY, and DISTINCT ON clauses."""
+        self._where_clauses = [
+            _rewrite_where_clause_columns(wc, mapper) for wc in self._where_clauses
+        ]
+        self._wheres = [(mapper(col), op, val) for col, op, val in self._wheres]
+        if self._order_name is not None:
+            mapped_order = mapper(self._order_name)
+            if mapped_order != self._order_name:
+                self._order_name = mapped_order
+                self._order_column = quote_identifier(
+                    mapped_order, allow_wildcard=False
+                )
+        if self._distinct_columns:
+            self._distinct_columns = [mapper(col) for col in self._distinct_columns]
 
     def or_where_group(
         self,
@@ -1547,6 +1709,19 @@ class QueryBuilder:
         idx = start_idx
 
         for column in self._columns:
+            if isinstance(column, _SelectSubquery):
+                sub_sql, sub_bindings = column.query.to_sql(idx)
+                bindings.extend(sub_bindings)
+                idx += len(sub_bindings)
+                safe_alias = quote_identifier(
+                    column.alias, allow_dotted=False, allow_wildcard=False
+                )
+                if column.exists_mode:
+                    select_parts.append(f"EXISTS ({sub_sql}) AS {safe_alias}")
+                else:
+                    select_parts.append(f"({sub_sql}) AS {safe_alias}")
+                continue
+
             if isinstance(column, Column):
                 select_parts.append(column.to_sql())
                 continue
@@ -1888,7 +2063,13 @@ class QueryBuilder:
         having_sql, having_bindings, idx = self._compile_having(idx)
 
         bindings = select_bindings + where_bindings + having_bindings
-        sql = f"SELECT {select_sql} FROM {quote_identifier(self._table)}{join_sql}{where_sql}{group_sql}{having_sql}"
+        from_sql = quote_identifier(self._table)
+        if self._table_alias is not None:
+            alias_quoted = quote_identifier(
+                self._table_alias, allow_dotted=False, allow_wildcard=False
+            )
+            from_sql = f"{from_sql} AS {alias_quoted}"
+        sql = f"SELECT {select_sql} FROM {from_sql}{join_sql}{where_sql}{group_sql}{having_sql}"
         return sql, bindings, idx
 
     def _validate_lock_compatibility(self) -> None:
@@ -2319,6 +2500,47 @@ class QueryBuilder:
                 return 0
 
         return 0
+
+    async def _insert_batch(self, rows: Sequence[Mapping[str, Any]]) -> int:
+        """Insert multiple rows with uniform columns in parameterized chunks."""
+        if not rows:
+            return 0
+        cols = list(rows[0].keys())
+        if not cols:
+            raise QueryError("Cannot execute batch INSERT with empty row data.")
+        quoted_cols = [
+            quote_identifier(col, allow_dotted=False, allow_wildcard=False)
+            for col in cols
+        ]
+        table_sql = quote_identifier(self._table)
+        cols_sql = ", ".join(quoted_cols)
+        max_rows_per_chunk = max(1, 30000 // len(cols))
+
+        inserted = 0
+        conn = await self._connection()
+        try:
+            for start in range(0, len(rows), max_rows_per_chunk):
+                chunk = rows[start : start + max_rows_per_chunk]
+                bindings: list[Any] = []
+                row_groups: list[str] = []
+                idx = 1
+                for row in chunk:
+                    if set(row.keys()) != set(cols):
+                        raise QueryError(
+                            "Batch INSERT rows must have identical column keys."
+                        )
+                    placeholders: list[str] = []
+                    for col in cols:
+                        bindings.append(row[col])
+                        placeholders.append(f"${idx}")
+                        idx += 1
+                    row_groups.append(f"({', '.join(placeholders)})")
+                sql = f"INSERT INTO {table_sql} ({cols_sql}) VALUES {', '.join(row_groups)}"
+                await conn.execute(sql, *bindings)
+                inserted += len(chunk)
+        finally:
+            await self._release(conn)
+        return inserted
 
     def _compile_update_sets(
         self, data: Mapping[str, Any]

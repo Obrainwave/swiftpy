@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from enum import Enum
@@ -12,7 +12,12 @@ import pytest
 
 from swiftpy.core.application import Application
 from swiftpy.database.orm.model import Model
-from swiftpy.http.response import Response, StreamingResponse, json_response
+from swiftpy.http.response import (
+    Response,
+    ResponseHeaders,
+    StreamingResponse,
+    json_response,
+)
 from swiftpy.testing.http_client import TestClient
 
 
@@ -208,4 +213,36 @@ async def test_unsupported_json_type_returns_500_without_leaking_repr() -> None:
     res.assert_status(500)
     assert res.json() == {"detail": "Internal Server Error"}
     assert "SUPER_SECRET_REPR_999" not in res.text
+
+
+def test_response_headers_update_and_binary_buffer_contents() -> None:
+    class CustomMappingLike:
+        def keys(self) -> Iterable[str]:
+            return ["X-Custom"]
+
+        def __getitem__(self, key: str, /) -> str:
+            if key == "X-Custom":
+                return "from-protocol"
+            raise KeyError(key)
+
+    headers = ResponseHeaders({"Content-Type": "text/plain"})
+    headers.update({"X-Dict": "yes"})
+    headers.update(CustomMappingLike())
+    other = ResponseHeaders([("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")])
+    headers.update(other)
+    headers.update([("X-List", "ok")], X_Kw="kw")
+
+    assert headers["x-dict"] == "yes"
+    assert headers["x-custom"] == "from-protocol"
+    assert headers.getlist("set-cookie") == ["a=1", "b=2"]
+    assert headers["x-list"] == "ok"
+    assert headers["x_kw"] == "kw"
+
+    buf_resp = Response(bytearray(b"hello-buf"))
+    assert isinstance(buf_resp.content, bytes)
+    assert buf_resp.content == b"hello-buf"
+
+    mv_resp = Response(memoryview(b"hello-mv"))
+    assert isinstance(mv_resp.content, bytes)
+    assert mv_resp.content == b"hello-mv"
 

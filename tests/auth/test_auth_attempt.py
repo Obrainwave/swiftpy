@@ -10,12 +10,13 @@ from typing import Any, ClassVar
 import pytest
 
 from swiftpy import Auth, Callback, Hash, TestClient
-from swiftpy.auth.auth_manager import _DUMMY_BCRYPT_HASH
+from swiftpy.auth.auth_manager import _DUMMY_BCRYPT_HASH, _build_auth_user_from_model
 from swiftpy.auth.events import Attempting, Authenticated, Failed, Login, Logout
 from swiftpy.auth.jwt_issuer import JWTIssuer
 from swiftpy.auth.token_blacklist import TokenBlacklist
 from swiftpy.auth.user_context import (
     build_remember_cookie_value,
+    extract_subject_and_user,
     format_remember_set_cookie,
     verify_remember_cookie_value,
 )
@@ -967,3 +968,60 @@ async def test_auth_logout_revokes_same_request_context_tokens(
     finally:
         await blacklist.clear()
         await blacklist.close()
+
+
+class _CustomHiddenAuthUser(Model):
+    __table__ = "test_attempt_users"
+    __hidden__: ClassVar[list[str]] = ["password", "remember_token", "internal_pin"]
+    __guarded__: ClassVar[list[str]] = []
+
+    id: int
+    name: str
+    email: str
+    password: str
+    remember_token: str | None = None
+    internal_pin: str = "9999"
+
+
+@pytest.mark.asyncio
+async def test_make_visible_cannot_leak_hidden_secrets_into_auth_context(
+    attempt_app: Application,
+) -> None:
+    """make_visible() must never leak __hidden__ or sensitive keys into AuthUser/Context."""
+    with bind_container(attempt_app.container):
+        alice = await AttemptUser.where("email", "alice@example.com").first_or_fail()
+        alice.make_visible("password", "remember_token")
+        # Direct to_dict() reflects temporary visibility, but auth helpers must strip hidden/sensitive fields
+        assert "password" in alice.to_dict()
+
+        _, _, extracted = extract_subject_and_user(alice)
+        assert "password" not in extracted
+        assert "remember_token" not in extracted
+
+        await Auth.login(alice)
+        authed = Auth.user()
+        assert authed is not None
+        assert "password" not in authed.to_dict()
+        assert "remember_token" not in authed.to_dict()
+        ctx_user = Context.get("auth.user")
+        assert isinstance(ctx_user, dict)
+        assert "password" not in ctx_user
+        assert "remember_token" not in ctx_user
+
+        custom = _CustomHiddenAuthUser(
+            id=99,
+            name="PinUser",
+            email="pin@example.com",
+            password="hashed-pw",
+            remember_token="tok-123",
+            internal_pin="4321",
+        )
+        custom.make_visible("password", "remember_token", "internal_pin")
+        built = _build_auth_user_from_model(custom)
+        assert "password" not in built.to_dict()
+        assert "remember_token" not in built.to_dict()
+        assert "internal_pin" not in built.to_dict()
+        _, _, custom_extracted = extract_subject_and_user(custom)
+        assert "password" not in custom_extracted
+        assert "remember_token" not in custom_extracted
+        assert "internal_pin" not in custom_extracted

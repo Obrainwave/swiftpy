@@ -560,7 +560,7 @@ class Application:
         self.title = title
         self.version = version
         self.debug = debug
-        self.auto_load_request_input = bool(auto_load_request_input)
+        self.auto_load_request_input = auto_load_request_input
         self.project_root: Path | None = (
             Path(project_root).resolve() if project_root is not None else None
         )
@@ -606,7 +606,7 @@ class Application:
 
         cfg_max_body = self.config.get("http.max_body_size")
         if max_body_size is not None:
-            self.max_body_size: int = int(max_body_size)
+            self.max_body_size: int = max_body_size
         elif cfg_max_body is not None:
             self.max_body_size = int(cfg_max_body)
         else:
@@ -614,7 +614,7 @@ class Application:
 
         cfg_max_content = self.config.get("http.max_content_length")
         if max_content_length is not None:
-            self.max_content_length: int | None = int(max_content_length)
+            self.max_content_length: int | None = max_content_length
         elif cfg_max_content is not None:
             self.max_content_length = int(cfg_max_content)
         else:
@@ -622,7 +622,7 @@ class Application:
 
         cfg_max_depth = self.config.get("http.max_json_depth")
         if max_json_depth is not None:
-            self.max_json_depth: int = int(max_json_depth)
+            self.max_json_depth: int = max_json_depth
         elif cfg_max_depth is not None:
             self.max_json_depth = int(cfg_max_depth)
         else:
@@ -647,7 +647,7 @@ class Application:
             self.allowed_origins = None
 
         if max_ws_message_size is not None:
-            self.max_ws_message_size: int = int(max_ws_message_size)
+            self.max_ws_message_size: int = max_ws_message_size
         else:
             cfg_ws_max = (
                 self.config.get("websockets.max_message_size")
@@ -677,7 +677,7 @@ class Application:
             .lower()
         )
         if debug is not None:
-            self.debug = bool(debug)
+            self.debug = debug
         else:
             cfg_debug = self.config.get("app.debug")
             if cfg_debug is None:
@@ -862,7 +862,7 @@ class Application:
         raw_guard = self.config.get("auth.defaults.guard") or self.config.get(
             "auth.default"
         )
-        guard_name = str(raw_guard) if isinstance(raw_guard, str) and raw_guard else "jwt"
+        guard_name = raw_guard if isinstance(raw_guard, str) and raw_guard else "jwt"
         try:
             await authenticate_remember_cookie(
                 request,
@@ -929,9 +929,7 @@ class Application:
                         form_instance, rules, messages = form_cls.prepare_validation(
                             request=request, container=self.container
                         )
-                        instance_stop_first = bool(
-                            getattr(form_instance, "stop_on_first_error", False)
-                        )
+                        instance_stop_first = form_instance.stop_on_first_error
                         result = await validate(
                             data,
                             rules,

@@ -146,9 +146,6 @@ class ResponseHeaders(MutableMapping[str, str]):
                 ]
                 for k, v in other._items:
                     self.add(k, v)
-            elif isinstance(other, Mapping):
-                for k, v in other.items():
-                    self[k] = v
             elif isinstance(other, _SupportsKeysAndGetItem):
                 keys = other.keys()
                 for k in keys:
@@ -186,7 +183,9 @@ def _json_default(obj: Any) -> Any:
         return list(obj)
     if hasattr(obj, "to_dict") and callable(obj.to_dict):
         raw_dict = obj.to_dict()
-        if isinstance(raw_dict, dict):
+        if isinstance(raw_dict, dict) and not getattr(
+            type(obj), "_is_swiftpy_model", False
+        ):
             hidden = set(getattr(obj, "__hidden__", ()) or ())
             if hidden:
                 return {k: v for k, v in raw_dict.items() if k not in hidden}
@@ -203,7 +202,7 @@ def encode_json(data: Any) -> bytes:
 class Response:
     def __init__(
         self,
-        content: bytes | str = b"",
+        content: bytes | bytearray | memoryview | str = b"",
         status_code: int = 200,
         headers: (
             Mapping[str, str]
@@ -218,7 +217,9 @@ class Response:
         if isinstance(content, str):
             is_str = True
             self.content: bytes = content.encode("utf-8")
-        elif isinstance(content, (bytes, bytearray, memoryview)):
+        elif isinstance(content, bytes):
+            self.content = content
+        elif isinstance(content, (bytearray, memoryview)):
             self.content = bytes(content)
         else:
             raise TypeError(
@@ -244,11 +245,12 @@ class Response:
         self.headers.add("Set-Cookie", cookie_value)
 
     async def send(self, send: Any, *, send_body: bool = True) -> None:
-        body_bytes = (
-            self.content.encode("utf-8")
-            if isinstance(self.content, str)
-            else bytes(self.content)
-        )
+        if isinstance(self.content, str):
+            body_bytes = self.content.encode("utf-8")
+        elif isinstance(self.content, (bytearray, memoryview)):
+            body_bytes = bytes(self.content)
+        else:
+            body_bytes = self.content
         if (
             "content-length" not in self.headers
             and self.status_code not in (204, 304)

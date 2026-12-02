@@ -218,16 +218,29 @@ public_payload = user.to_dict()
 # Include hidden fields explicitly for internal exports or audits
 full_payload = user.to_dict(include_hidden=True)
 
-# Override visibility for a single instance without mutating the class
+# Override visibility for a single instance or ModelCollection without mutating the class
 user.make_visible("password").to_dict()
+user.make_visible(["password", "secret_token"]).to_dict()
 user.make_hidden("email").to_dict()
+users.make_visible("password").make_hidden(["email", "phone"]).to_dict()
 ```
 
 Additional safety built into every `Model`:
 
-- `json_response(model)` uses `to_dict()`, keeping `__hidden__` attributes out of HTTP responses automatically.
+- `json_response(model)` and `json_response(collection)` honor instance visibility overrides (`make_visible()` / `make_hidden()`), keeping `__hidden__` attributes out of HTTP responses by default while allowing explicit per-response overrides.
+- `model.to_dict()` breaks inverse/circular relation graphs automatically (for example when using `.chaperone()`) instead of raising `RecursionError`.
 - `repr(model)` renders only `<ClassName pk_name=pk_val>` (for example `<User id=1>`), preventing passwords, tokens, or PII from appearing in logs or exception tracebacks.
 - Equality (`==`) requires the exact same model class (`type(self) is type(other)`) and compares primary keys (falling back to object identity `is` when the primary key is `None`). Unsaved models without a primary key raise `TypeError` on `hash(model)`.
+
+### ModelCollections (`ModelCollection[T]`)
+
+Query methods (`Model.all()`, `ModelQueryBuilder.get()`, `await relation.get()`, `.save_many()`, and `.create_many()`) return `ModelCollection[T]` (a `list[T]` subclass; eager-loaded to-many attributes return `LoadedList[T](ModelCollection[T])`):
+
+- **`contains(target)`**: Check membership by `Model` instance/primary key, primary-key scalar, or `Callable[[T], bool]` predicate.
+- **`diff(other)` / `intersect(other)` / `except_(keys)` / `only(keys)`**: Perform primary-key set operations (`except_` for Python keyword `except`).
+- **`unique(key_or_callback=None)`**: Deduplicate by primary key, attribute name, or callable key preserving first-seen order.
+- **`make_visible(*fields)` / `make_hidden(*fields)` / `to_dict(include_hidden=False)`**: Batch-update visibility across every model in the collection and serialize directly.
+- **Collection slicing** (`collection[0:2]`) returns a `ModelCollection[T]` instead of a plain `list`.
 
 ### 4. CRUD Operations, Dirty Tracking & Querying
 
@@ -483,7 +496,7 @@ class Tag(Model):
 > - **Recommended pattern:** Export and import all your domain models together in `app/models/__init__.py` (or import the related model modules at the top of `main.py` / your service module before executing queries).
 > - If two different modules define models with the **same class name** (for example `billing.models.Item` and `inventory.models.Item`), string lookup raises:
 >   `RuntimeError: Model name 'Item' is ambiguous: ... Pass the class itself instead of a string.`
->   In that case (or whenever imports are not circular), import and pass the target model class directly (`items = HasMany(BillingItem)`), which also gives static type checkers exact target-model types (`await order.items -> list[BillingItem]`).
+>   In that case (or whenever imports are not circular), import and pass the target model class directly (`items = HasMany(BillingItem)`), which also gives static type checkers exact target-model types (`await order.items -> ModelCollection[BillingItem]`).
 
 > **Note on relationship keys & pivot tables:** `HasOne`, `HasMany`, and `BelongsTo` all accept `(related_model, foreign_key=None, local_key=None)`. When `foreign_key` is omitted on `BelongsTo`, SwiftPY infers `<relation_attribute_name>_id` (so `user = BelongsTo("User")` uses `"user_id"`, whereas `author = BelongsTo("User", foreign_key="user_id")` explicitly maps `author` to `user_id`). `BelongsToMany` accepts `(related_model, pivot_table=None, foreign_pivot_key=None, related_pivot_key=None, parent_key=None, related_key=None)`; when `pivot_table` is omitted, SwiftPY sorts the two snake-case model names alphabetically and joins them with `_` (e.g. `"post_tag"`).
 
@@ -501,9 +514,19 @@ for user in users:
     payload = user.to_dict()
 ```
 
-Eager-loaded to-many relationships return a `LoadedList` (a `list` subclass that also works if awaited with `await user.posts`), while eager-loaded to-one relationships resolve to `Model | None`.
+Eager-loaded to-many relationships return a `LoadedList[T]` (a `ModelCollection[T]` subclass that is also directly awaitable with `await user.posts` at zero extra query cost—the recommended idiom when strict static type checkers such as mypy or Pyrefly are enabled), while eager-loaded to-one relationships resolve to `Model | None`. Calling `await model.refresh()` reloads attributes and any previously loaded relationships (including nested paths and pivot data) while clearing stale aggregate/chaperone attributes; pass `await model.refresh(with_relations=False)` to reload only scalar attributes without touching loaded relations (`increment()` and `decrement()` use `with_relations=False` automatically).
 
-#### Filtering by Relationship Existence (`has`, `doesnt_have`, `where_has`)
+Use `model.get_pivot(accessor="pivot") -> Pivot | None` and `model.get_extra(name, default=None)` for typed access to hydrated pivot containers and subquery aggregate columns (e.g. `user.get_extra("posts_count")`), and pass `model.to_dict(visible=[...], hidden=[...])` for one-off, non-mutating serialization visibility overrides.
+
+#### Advanced Eager Loading, Constraints & Relation Subquery Aggregates
+
+- **Constrained relation definitions (copy-on-chain):** Chain `.where(...)`, `.or_where(...)`, `.order_by(...)`, `.latest()`, `.limit(n)`, `.offset(n)`, `.with_attributes(attrs, as_conditions=True)`, and `HasMany`/`HasOne` `.chaperone(relation_name=None)` directly on relation descriptors in model class bodies without mutating parent descriptors. Multi-parent eager loads with `.limit()` / `.offset()` (and all multi-parent `HasOne` eager loads) compile to PostgreSQL `ROW_NUMBER() OVER (PARTITION BY ...)` window queries so limits apply per parent rather than globally across the batch.
+- **Select columns & constrained eager loads (`with_()`):** Select specific columns with `User.with_("posts:id,user_id,title")` or pass constraints via mappings `User.with_({"posts": lambda q: q.where("published", True).latest("id")})`.
+- **Filter + constrain eager load in one call (`with_where_has()`):** `await User.with_where_has("posts", lambda q: q.where("featured", True)).get()` filters parents matching the predicate and eager-loads only matching related rows (for dotted paths like `"posts.comments"`, intermediate relations are constrained as well).
+- **Direct fresh relation queries (`model.relation_query()`):** Open a fresh scoped builder bypassing cached `_loaded_relations` and `prevent_lazy_loading` checks via `await user.relation_query("posts").where("published", True).get()`.
+- **Subquery aggregates without loading relations:** Compute scalar columns in SQL without loading related models using `.with_count("posts", "comments")`, `.with_count({"posts as published_count": lambda q: q.where("published", True)})`, `.with_exists(...)`, `.with_sum(rel, col)`, `.with_avg(rel, col)`, `.with_min(rel, col)`, and `.with_max(rel, col)` (compatible with `.get()`, `.first()`, `.value()`, and `.pluck()`). Self-referential relations automatically alias the subquery table and rewrite table-qualified predicates so correlation stays unambiguous.
+
+#### Filtering by Relationship Existence (`has`, `doesnt_have`, `where_has`, `where_attached_to`, `where_relation`)
 
 Query parent models based on whether related records exist or match additional constraints—across `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany`, and nested dot-paths:
 
@@ -515,10 +538,17 @@ active_authors = await User.has("posts", ">=", 2).get()
 # Users without any posts (NULL-safe NOT IN)
 no_posts = await User.doesnt_have("posts").get()
 
-# Constrain the related query inside the subquery
+# Relation definition constraints + grouped callback WHERE clauses are preserved safely
 published_authors = await User.where_has(
-    "posts", lambda q: q.where("published", True)
+    "posts", lambda q: q.where("featured", True).or_where("pinned", True)
 ).get()
+
+# Filter models attached to a parent Model or ModelCollection (BelongsTo or BelongsToMany)
+user_posts = await Post.where_attached_to(user).get()
+team_posts = await Post.where_attached_to(users_collection).or_where_attached_to(lead_user).get()
+
+# Column-condition shorthand for where_has()
+featured_authors = await User.where_relation("posts", "views", ">=", 100).get()
 
 # Nested relationships + OR combinators
 approved_commenters = await User.where_has(
@@ -527,14 +557,16 @@ approved_commenters = await User.where_has(
 mixed = await User.where("is_admin", True).or_where_doesnt_have("posts").get()
 ```
 
-#### Async Lazy Queries vs `RelationNotLoadedError`
+Note: Polymorphic relationship types (`MorphOne`, `MorphMany`, `where_morph_relation`) are not part of SwiftPY's ORM; SwiftPY models standard PostgreSQL foreign-key (`HasOne`, `HasMany`, `BelongsTo`) and pivot (`BelongsToMany`) relationships.
+
+#### Async Lazy Queries, Persistence (`save` / `save_many` / `create_many`) & `RelationNotLoadedError`
 
 By default (`prevent_lazy_loading = False`), accessing an **unloaded** relationship attribute returns a `RelationshipQueryBuilder[T]` (for `HasMany`/`BelongsToMany`) or `SingleRelationshipQueryBuilder[T]` (for `HasOne`/`BelongsTo`), forwarding the full set of `ModelQueryBuilder` fluent and terminal methods while preserving concrete `Model` types:
 
 ```python
 user = await User.find_or_fail(1)
 
-# Awaiting directly returns list[Post] (or Profile | None for HasOne/BelongsTo)
+# Awaiting directly returns ModelCollection[Post] (or Profile | None for HasOne/BelongsTo)
 posts = await user.posts
 profile = await user.profile
 
@@ -543,9 +575,11 @@ published_posts = await user.posts.where("published", True).latest("id").get()
 filtered_posts = await user.posts.where_in("id", [1, 2]).paginate(per_page=10, page=1)
 required_profile = await user.profile.where_not_null("bio").first_or_fail()
 
-# Creating or updating child records through a relation accepts kwargs, mappings, or BaseSchema
+# Persisting related models: save(), save_many(), create(), create_many(), update()
+saved = await user.posts.save(Post(title="Saved", body="..."))
+saved_batch = await user.posts.save_many([Post(title="A"), Post(title="B")])
 new_post = await user.posts.create(title="First Post", body="Hello!")
-new_from_schema = await user.posts.create(create_post_schema)
+created_batch = await user.posts.create_many([{"title": "X"}, create_post_schema])
 await user.posts.where("id", new_post.id).update(patch_post_schema)
 ```
 
@@ -568,25 +602,39 @@ user = await StrictUser.first_or_fail()
 user.posts  # Raises LazyLoadingDisabledError immediately when not loaded via .with_("posts")
 ```
 
-#### Many-to-Many Pivot Operations (`BelongsToMany`)
+#### Many-to-Many Pivot Operations (`BelongsToMany` & `Pivot`)
 
-Use `.attach()`, `.detach()`, and `.sync()` on a `BelongsToMany` relationship to manage pivot table rows:
+Use `.with_pivot()`, `.as_()`, `.with_timestamps()`, `.order_by_pivot()`, `.order_by_pivot_desc()`, `.attach()`, `.detach()`, `.sync()`, and `.save()` on a `BelongsToMany` relationship to manage and query pivot table columns:
 
 ```python
-post = await Post.find_or_fail(1)
+class User(Model):
+    __table__ = "users"
+    roles = (
+        BelongsToMany("Role", pivot_table="role_user")
+        .with_pivot("assigned_by", "expires_at")
+        .with_timestamps()
+        .as_("membership")
+        .order_by_pivot_desc("created_at")
+    )
 
-# Attach tag IDs or Tag model instances (with optional extra pivot columns)
-await post.tags.attach(tag_id, assigned_by="editor")
+user = await User.find_or_fail(1)
 
-# Detach a specific tag, or detach all tags when called with no argument
-removed_count = await post.tags.detach(tag_id)
-removed_all = await post.tags.detach()
+# Attach role IDs or Role model instances (populates pivot timestamps when enabled)
+await user.roles.attach(role_id, assigned_by="admin")
+await user.roles.save(Role(name="editor"), assigned_by="admin")
 
-# Replace all pivot associations atomically inside db.transaction()
-await post.tags.sync([tag_a.id, tag_b])
+# Access hydrated Pivot container (default `.pivot`, custom `.membership` via .as_(), or typed `.get_pivot(...)`)
+roles = await user.roles.get()
+assigned_by = roles[0].membership.assigned_by
+pivot = roles[0].get_pivot("membership")
+
+# Order lazily by pivot column, or manage links atomically (sync() uses batched multi-row INSERTs)
+latest_roles = await user.roles.order_by_pivot_desc("created_at").get()
+removed_count = await user.roles.detach(role_id)
+await user.roles.sync([role_a.id, role_b])
 ```
 
-`BelongsToMany` relationships do not implement `.create()`; create the related `Tag` record first and link it with `.attach()` or `.sync()`.
+`BelongsToMany` relationships do not implement `.create()` / `.create_many()`; create or instantiate the related `Role` record and link it via `.save()`, `.attach()`, or `.sync()`.
 
 ---
 

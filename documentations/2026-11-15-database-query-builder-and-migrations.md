@@ -126,6 +126,7 @@ async def fetch_recent_orders() -> list[dict[str, Any]]:
 Useful projection & join helpers:
 
 - `.distinct()` (`SELECT DISTINCT`) or `.distinct("customer_id")` (PostgreSQL `SELECT DISTINCT ON ("customer_id")`).
+- `.add_select(*columns)` — append columns or subquery expressions onto the existing `SELECT` projection without discarding earlier selections (automatically qualifying `"*"` when needed).
 - `.select_raw(sql, bindings=None)` — trusted SQL expression using `?` placeholders compiled into `$1, $2, ...`.
 - `.select_count(column="*", alias=None)`, `.select_sum(column, alias=None)`, `.select_avg(...)`, `.select_min(...)`, `.select_max(...)`.
 - `.join(table, first, op, second, type_="INNER")`, `.left_join(...)`, `.right_join(...)` — supports `=`, `!=`, `<`, `>`, `<=`, `>=` and `INNER`, `LEFT`, `RIGHT`, `FULL`.
@@ -174,7 +175,7 @@ Key filtering methods:
 - **Column comparisons & existence:** `.where_column("orders.user_id", "=", "users.id")` compares two validated identifiers. `.where_exists(query)` / `.where_not_exists(query)` accept a `QueryBuilder`, including a correlated subquery; use the outer table's real name in `where_column`. Table aliases are not supported, and the subquery must use a different table.
 - **Time comparisons:** `.where_past("due_at")` and `.where_future("starts_at")` compare against PostgreSQL `CURRENT_TIMESTAMP`; `or_where_past` and `or_where_future` are available. `CURRENT_TIMESTAMP` is fixed at the start of the current transaction. For `timestamp without time zone`, PostgreSQL's session time zone applies. SQL NULL timestamps do not match.
 - **Escaped `LIKE` / `ILIKE`:** `.where_like(col, value, case_insensitive=False, match="contains")` and `.where_ilike(...)` (plus `or_where_like` / `or_where_ilike`). Supported `match` modes are `"contains"`, `"starts_with"` / `"prefix"`, `"ends_with"` / `"suffix"`, and `"exact"`. User characters `%`, `_`, and `\` are automatically escaped via `escape_like()` with `ESCAPE '\'`.
-- **Nested parentheses:** `.where_group(callback)` / `.or_where_group(callback)` group boolean expressions (`AND (...)` / `OR (...)`).
+- **Nested parentheses:** `.where(lambda q: ...)` / `.or_where(lambda q: ...)` or `.where_group(callback)` / `.or_where_group(callback)` group boolean expressions inside parentheses (`AND (...)` / `OR (...)`). Callbacks must be synchronous.
 - **Conditionals:** `.when(cond, fn, default=None)` and `.unless(cond, fn, default=None)`.
 - **Trusted raw SQL:** `.where_raw(sql, bindings=None)` / `.or_where_raw(...)` with `?` placeholders (placeholder count mismatches raise `QueryError`).
 
