@@ -7,6 +7,7 @@ import tempfile
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from swiftpy.filesystem.exceptions import (
     FileTooLargeError,
@@ -17,6 +18,37 @@ from swiftpy.http.exceptions import ClientDisconnect
 
 _HEADER_SPLIT = b"\r\n\r\n"
 _LINE_SPLIT = b"\r\n"
+_CD_NAME_RE = re.compile(r'(?:^|;\s*)name=(?:"([^"]+)"|([^;\s]+))', re.IGNORECASE)
+_CD_FILENAME_STAR_RE = re.compile(
+    r'(?:^|;\s*)filename\*\s*=\s*(?:"([^"]*)"|([^;\s]+))',
+    re.IGNORECASE,
+)
+_CD_FILENAME_RE = re.compile(
+    r'(?:^|;\s*)filename\s*=\s*(?:"([^"]*)"|([^;\s]+))',
+    re.IGNORECASE,
+)
+
+
+def _extract_cd_filename(cd: str) -> tuple[bool, str]:
+    """Extract `(has_filename, raw_filename)` supporting quoted, unquoted, and RFC 5987 `filename*`."""
+    star_m = _CD_FILENAME_STAR_RE.search(cd)
+    if star_m is not None:
+        raw_star = (star_m.group(1) if star_m.group(1) is not None else star_m.group(2)) or ""
+        parts = raw_star.split("'", 2)
+        if len(parts) == 3:
+            charset = parts[0].strip() or "utf-8"
+            try:
+                decoded = unquote(parts[2], encoding=charset, errors="replace")
+            except LookupError:
+                decoded = unquote(parts[2], encoding="utf-8", errors="replace")
+            return True, decoded
+        return True, unquote(raw_star, encoding="utf-8", errors="replace")
+
+    fname_m = _CD_FILENAME_RE.search(cd)
+    if fname_m is not None:
+        val = fname_m.group(1) if fname_m.group(1) is not None else (fname_m.group(2) or "")
+        return True, val
+    return False, ""
 
 
 def _open_part_spool(
@@ -24,6 +56,15 @@ def _open_part_spool(
     temp_dir: str | None,
 ) -> tempfile.SpooledTemporaryFile[bytes]:
     return tempfile.SpooledTemporaryFile(max_size=memory_limit, dir=temp_dir)
+
+
+def _write_and_rewind_sync(
+    spool: tempfile.SpooledTemporaryFile[bytes],
+    data: bytes,
+) -> None:
+    if data:
+        spool.write(data)
+    spool.seek(0)
 
 
 def _sanitize_part_filename(raw_name: str) -> str:
@@ -45,6 +86,7 @@ class FormData:
         self.fields_list: dict[str, list[str]] = {}
         self.files: dict[str, UploadedFile] = {}
         self.files_list: dict[str, list[UploadedFile]] = {}
+        self.empty_file_fields: set[str] = set()
 
     def add_field(self, name: str, value: str) -> None:
         self.fields[name] = value
@@ -53,6 +95,10 @@ class FormData:
     def add_file(self, name: str, file: UploadedFile) -> None:
         self.files[name] = file
         self.files_list.setdefault(name, []).append(file)
+
+    def add_empty_file_field(self, name: str) -> None:
+        """Record an unselected multipart file input (filename="") without exposing it as text or file."""
+        self.empty_file_fields.add(name)
 
     def get(self, name: str, default: Any = None) -> Any:
         if name in self.fields:
@@ -75,14 +121,24 @@ class FormData:
 
     async def close(self) -> None:
         """Close and discard all spooled uploaded files."""
-        for flist in self.files_list.values():
-            for f in flist:
+        files_to_close = [f for flist in self.files_list.values() for f in flist]
+        try:
+            for idx, f in enumerate(files_to_close):
                 try:
                     await f.close()
                 except OSError:
                     pass
-        self.files.clear()
-        self.files_list.clear()
+                except BaseException:
+                    for rem in files_to_close[idx:]:
+                        if not rem.is_closed:
+                            try:
+                                rem._file.close()
+                            except OSError:
+                                pass
+                    raise
+        finally:
+            self.files.clear()
+            self.files_list.clear()
 
 
 class MultipartParser:
@@ -99,6 +155,8 @@ class MultipartParser:
         max_request_size: int = 200 * 1024 * 1024,
         memory_limit: int = 1024 * 1024,
         max_field_size: int | None = None,
+        max_part_header_size: int = 16 * 1024,
+        max_parts: int = 1000,
         temp_dir: str | Path | None = None,
     ) -> None:
         self.boundary = boundary
@@ -108,6 +166,8 @@ class MultipartParser:
         self.max_request_size = max_request_size
         self.memory_limit = memory_limit
         self.max_field_size = max_field_size if max_field_size is not None else memory_limit
+        self.max_part_header_size = max_part_header_size
+        self.max_parts = max_parts
         self.temp_dir = str(temp_dir) if temp_dir is not None else None
 
     @classmethod
@@ -206,15 +266,30 @@ class MultipartParser:
             marker_len = len(boundary_marker)
             guard_len = marker_len + 2
 
+            part_count = 0
             while True:
-                # Read part headers
+                part_count += 1
+                if part_count > self.max_parts:
+                    raise FileTooLargeError(
+                        f"Multipart request exceeds maximum allowed part count of {self.max_parts}."
+                    )
+
+                # Read part headers with explicit header-size bound
                 while _HEADER_SPLIT not in buffer:
+                    if len(buffer) > self.max_part_header_size:
+                        raise FileTooLargeError(
+                            f"Multipart part headers exceed maximum allowed size of {self.max_part_header_size} bytes."
+                        )
                     chunk = await get_next_chunk()
                     if chunk is None:
                         raise MalformedMultipartError("Unexpected end of stream while parsing part headers.")
                     buffer.extend(chunk)
 
                 header_end = buffer.find(_HEADER_SPLIT)
+                if header_end > self.max_part_header_size:
+                    raise FileTooLargeError(
+                        f"Multipart part headers exceed maximum allowed size of {self.max_part_header_size} bytes."
+                    )
                 raw_headers = buffer[:header_end]
                 buffer = buffer[header_end + len(_HEADER_SPLIT) :]
 
@@ -232,15 +307,15 @@ class MultipartParser:
                 part_name = None
                 part_filename = None
                 part_is_empty_file = False
-                part_content_type = part_headers.get("content-type", "text/plain")
+                raw_part_ct = part_headers.get("content-type")
 
-                name_m = re.search(r'name="([^"]+)"', cd)
-                if name_m:
-                    part_name = name_m.group(1)
+                name_m = _CD_NAME_RE.search(cd)
+                if name_m is not None:
+                    part_name = name_m.group(1) or name_m.group(2)
 
-                filename_m = re.search(r'filename="([^"]*)"', cd)
-                if filename_m is not None:
-                    raw_fname = filename_m.group(1)
+                has_filename, raw_fname = _extract_cd_filename(cd)
+                if has_filename:
+                    part_content_type = raw_part_ct or "application/octet-stream"
                     if raw_fname == "":
                         part_is_empty_file = True
                         part_file_bytes = 0
@@ -249,6 +324,7 @@ class MultipartParser:
                         part_spool = _open_part_spool(self.memory_limit, self.temp_dir)
                         part_file_bytes = 0
                 else:
+                    part_content_type = raw_part_ct or "text/plain"
                     part_field_value = bytearray()
 
                 # Read body of current part until genuine boundary_marker followed by '--' or CRLF
@@ -283,14 +359,17 @@ class MultipartParser:
                                 raise FileTooLargeError(
                                     f"Uploaded file exceeds maximum allowed size of {self.max_file_size} bytes."
                                 )
+                            if part_name:
+                                form_data.add_empty_file_field(part_name)
                         elif part_spool is not None:
                             part_file_bytes += len(final_chunk)
                             if part_file_bytes > self.max_file_size:
                                 raise FileTooLargeError(
                                     f"Uploaded file '{part_filename}' exceeds maximum allowed size of {self.max_file_size} bytes."
                                 )
-                            await asyncio.to_thread(part_spool.write, final_chunk)
-                            await asyncio.to_thread(part_spool.seek, 0)
+                            await asyncio.to_thread(
+                                _write_and_rewind_sync, part_spool, final_chunk
+                            )
                             up_file = UploadedFile(
                                 file=part_spool,
                                 filename=part_filename or "unnamed",
@@ -352,11 +431,26 @@ class MultipartParser:
                     buffer = buffer[2:]
 
             return form_data
-        except BaseException:
-            await form_data.close()
-            if part_spool is not None:
-                try:
-                    await asyncio.to_thread(part_spool.close)
-                except OSError:
-                    pass
+        except BaseException as exc:
+            try:
+                await form_data.close()
+            finally:
+                if part_spool is not None and not part_spool.closed:
+                    if isinstance(exc, asyncio.CancelledError):
+                        try:
+                            part_spool.close()
+                        except OSError:
+                            pass
+                    else:
+                        try:
+                            await asyncio.to_thread(part_spool.close)
+                        except OSError:
+                            pass
+                        except BaseException:
+                            if not part_spool.closed:
+                                try:
+                                    part_spool.close()
+                                except OSError:
+                                    pass
+                            raise
             raise

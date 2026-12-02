@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 
 class RequiredRule:
@@ -28,13 +28,28 @@ class NullableRule:
     is None or empty string, subsequent validation rules for that field are skipped.
     """
 
-    is_nullable_rule: bool = True
+    is_nullable_rule: ClassVar[bool] = True
 
     def validate(self, field: str, value: Any, data: dict[str, Any]) -> bool:
         return True
 
     def message(self, field: str) -> str:
         return f"The {field} field may be null."
+
+
+class SometimesRule:
+    """
+    Skips validation on a field when its key is absent from the input payload.
+    When the key is present (including None or empty string), remaining rules run normally.
+    """
+
+    is_sometimes_rule: ClassVar[bool] = True
+
+    def validate(self, field: str, value: Any, data: dict[str, Any]) -> bool:
+        return True
+
+    def message(self, field: str) -> str:
+        return f"The {field} field is optional when omitted."
 
 
 def required() -> RequiredRule:
@@ -47,9 +62,16 @@ def nullable() -> NullableRule:
     return NullableRule()
 
 
+def sometimes() -> SometimesRule:
+    """Helper to instantiate SometimesRule."""
+    return SometimesRule()
+
+
 __all__ = [
     "NullableRule",
     "RequiredRule",
+    "SometimesRule",
     "nullable",
     "required",
+    "sometimes",
 ]

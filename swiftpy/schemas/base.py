@@ -844,6 +844,7 @@ async def _extract_request_mapping(
             media_type == "multipart/form-data"
             and not form_data.fields_list
             and not form_data.files_list
+            and not form_data.empty_file_fields
         ):
             raise ValidationException(
                 {"body": ["Request body is required."]},

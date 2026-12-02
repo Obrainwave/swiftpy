@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Any, assert_type
+from typing import Any, Literal, assert_type
 
-from swiftpy import Auth, AuthProxy, AuthUser, FormRequest
+from swiftpy import Auth, AuthProxy, AuthUser, FormRequest, Model
 from swiftpy.auth import auth
 from swiftpy.auth_manager import Auth as LegacyAuth
 from swiftpy.auth_manager import auth as legacy_auth
@@ -12,11 +12,16 @@ class _TypedLoginForm(FormRequest):
     pass
 
 
-async def _verify_auth_attempt_form_request_typing(form: _TypedLoginForm) -> bool:
+async def _verify_auth_attempt_form_request_typing(
+    form: _TypedLoginForm,
+    user_payload: dict[str, Any],
+) -> bool:
     _ok1 = assert_type(await Auth.attempt(form), bool)
     _ok2 = assert_type(await auth().attempt(form), bool)
     _ok3 = assert_type(await Auth.once(form), bool)
-    _ = (_ok1, _ok2)
+    _logged_in = assert_type(await Auth.login(user_payload), dict[str, Any])
+    _by_id = assert_type(await Auth.login_using_id(1), Model | Literal[False])
+    _ = (_ok1, _ok2, _logged_in, _by_id)
     return _ok3
 
 

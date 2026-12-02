@@ -64,6 +64,7 @@ class TokenBlacklist(BaseTokenBlacklist):
         issuer: JWTIssuer | None = None,
         config: Config | None = None,
         container: Container | None = None,
+        local_cache_ttl: float = 0.0,
     ) -> None:
         self._client: _BlacklistRedisClient | None = redis_client
         self._redis_url = redis_url
@@ -76,7 +77,7 @@ class TokenBlacklist(BaseTokenBlacklist):
         self._owns_client = redis_client is None
         self._lock = asyncio.Lock()
         self._local_cache: dict[tuple[str, str, str | None, int | None], float] = {}
-        self._local_cache_ttl: float = 2.0
+        self._local_cache_ttl: float = max(0.0, local_cache_ttl)
 
     async def get_client(self) -> _BlacklistRedisClient:
         """Lazily initialize and return the async Redis client safely under lock."""
@@ -195,11 +196,11 @@ class TokenBlacklist(BaseTokenBlacklist):
             and isinstance(exp, (int, float))
             and math.isfinite(exp)
         ):
-            remaining = int(exp - time.time())
+            remaining = math.ceil(exp - time.time()) + active_issuer.leeway
             if remaining <= 0:
-                # Token has already expired; naturally rejected by exp check, skip Redis allocation
+                # Token has already expired beyond issuer leeway; skip Redis allocation
                 return
-            ttl = min(remaining, self.max_token_lifetime)
+            ttl = min(max(1, remaining), self.max_token_lifetime)
         else:
             ttl = min(self.default_ttl, self.max_token_lifetime)
 
@@ -248,15 +249,16 @@ class TokenBlacklist(BaseTokenBlacklist):
             return False
 
         norm_iat = (
-            int(issued_at)
+            issued_at
             if issued_at is not None and not isinstance(issued_at, bool)
             else None
         )
         cache_key = (self.prefix, jti or "", norm_sub, norm_iat)
         now = time.monotonic()
-        cached_ts = self._local_cache.get(cache_key)
-        if cached_ts is not None and (now - cached_ts) < self._local_cache_ttl:
-            return False
+        if self._local_cache_ttl > 0.0:
+            cached_ts = self._local_cache.get(cache_key)
+            if cached_ts is not None and (now - cached_ts) < self._local_cache_ttl:
+                return False
 
         client = await self.get_client()
 
@@ -284,9 +286,10 @@ class TokenBlacklist(BaseTokenBlacklist):
                 if norm_iat is None or norm_iat <= cutoff_ts:
                     return True
 
-        if len(self._local_cache) > 10000:
-            self._local_cache.clear()
-        self._local_cache[cache_key] = now
+        if self._local_cache_ttl > 0.0:
+            if len(self._local_cache) > 10000:
+                self._local_cache.clear()
+            self._local_cache[cache_key] = now
         return False
 
     async def clear(self) -> None:
@@ -305,7 +308,7 @@ class TokenBlacklist(BaseTokenBlacklist):
             )
             if keys:
                 keys_to_delete.extend(
-                    k.decode("utf-8") if isinstance(k, bytes) else str(k) for k in keys
+                    k.decode("utf-8") if isinstance(k, bytes) else k for k in keys
                 )
             if cursor == 0:
                 break

@@ -255,6 +255,8 @@ async def upload_avatar(request: Request) -> Response:
     )
 ```
 
+> **Declarative validation in `request.validate()` / `FormRequest`:** You can also validate multipart uploads declaratively using built-in validation DSL rules such as `"image": "nullable|image|mimes:jpg,jpeg,png,gif|max:2048"` (`file`, `image`, `mimes`, `mimetypes`, `extensions`, and KB/unit `min`/`max`/`between`). See [Validation DSL & Form Requests](2026-11-15-validation-and-form-requests.md#file--image-upload-validation-rules) for full details.
+
 Key `UploadedFile` & `FileValidator` rules:
 
 - **Route parameter & upload existence checks:** Besides `await request.file("avatar")` / `await request.files("attachments")`, handlers can inject uploads directly by parameter name using `avatar: UploadedFile` or `attachments: list[UploadedFile]`, or check whether an upload was provided via `if request.has_file("avatar"):` (or `if await request.has_file("avatar"):`).

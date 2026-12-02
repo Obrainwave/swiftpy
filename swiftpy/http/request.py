@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, unquote
 from swiftpy.core.config import Config
 from swiftpy.core.container import get_container
 from swiftpy.core.context import Context
+from swiftpy.filesystem.exceptions import FileTooLargeError
 from swiftpy.filesystem.uploads.handlers import FormData, MultipartParser
 from swiftpy.filesystem.uploads.uploaded_file import UploadedFile
 from swiftpy.http.client_ip import (
@@ -455,7 +456,8 @@ class Request:
         if not self._json_parsed:
             raw_bytes = await self.body()
             if not raw_bytes:
-                self._json = {}
+                empty_json: dict[str, Any] = {}
+                self._json = empty_json
             else:
                 try:
                     raw_text = raw_bytes.decode("utf-8")
@@ -474,11 +476,13 @@ class Request:
 
         return self._json
 
-    def _resolve_upload_limits(self) -> tuple[int, int, int, int, str | None]:
+    def _resolve_upload_limits(self) -> tuple[int, int, int, int, int, int, str | None]:
         """Resolve upload parser limits from filesystems.uploads config and Request overrides."""
         default_max_file = 100 * 1024 * 1024
         default_max_req = 200 * 1024 * 1024
         default_mem_limit = 1024 * 1024
+        default_max_part_header = 16 * 1024
+        default_max_parts = 1000
 
         uploads_cfg: Mapping[str, Any] | None = None
         try:
@@ -494,6 +498,8 @@ class Request:
         max_file_size = default_max_file
         memory_limit = default_mem_limit
         max_field_size = default_mem_limit
+        max_part_header_size = default_max_part_header
+        max_parts = default_max_parts
         temp_dir: str | None = None
         cfg_max_request: int | None = None
 
@@ -508,6 +514,12 @@ class Request:
             raw_field_limit = uploads_cfg.get("max_field_size")
             if isinstance(raw_field_limit, int) and not isinstance(raw_field_limit, bool) and raw_field_limit > 0:
                 max_field_size = raw_field_limit
+            raw_header_limit = uploads_cfg.get("max_part_header_size")
+            if isinstance(raw_header_limit, int) and not isinstance(raw_header_limit, bool) and raw_header_limit > 0:
+                max_part_header_size = raw_header_limit
+            raw_parts_limit = uploads_cfg.get("max_parts")
+            if isinstance(raw_parts_limit, int) and not isinstance(raw_parts_limit, bool) and raw_parts_limit > 0:
+                max_parts = raw_parts_limit
             raw_req_limit = uploads_cfg.get("max_request_size")
             if isinstance(raw_req_limit, int) and not isinstance(raw_req_limit, bool) and raw_req_limit > 0:
                 cfg_max_request = raw_req_limit
@@ -528,7 +540,44 @@ class Request:
                 self.max_body_size if self.max_body_size is not None else default_max_req
             )
 
-        return max_file_size, max_request_size, memory_limit, max_field_size, temp_dir
+        return (
+            max_file_size,
+            max_request_size,
+            memory_limit,
+            max_field_size,
+            max_part_header_size,
+            max_parts,
+            temp_dir,
+        )
+
+    def _validate_multipart_content_length(self, max_request_size: int) -> None:
+        content_length_values = self.headers.getlist("content-length")
+        if not content_length_values:
+            return
+        parsed_lengths: list[int] = []
+        for raw_cl in content_length_values:
+            try:
+                parsed_cl = int(raw_cl)
+            except ValueError:
+                raise HttpException(
+                    "Invalid Content-Length header", status_code=400
+                ) from None
+            if parsed_cl < 0:
+                raise HttpException(
+                    "Invalid Content-Length header", status_code=400
+                )
+            parsed_lengths.append(parsed_cl)
+        if len(content_length_values) > 1 and (
+            len(set(parsed_lengths)) > 1
+            or len({val.strip() for val in content_length_values}) > 1
+        ):
+            raise HttpException(
+                "Conflicting Content-Length headers", status_code=400
+            )
+        if parsed_lengths[0] > max_request_size:
+            raise FileTooLargeError(
+                f"Request payload exceeds maximum allowed size of {max_request_size} bytes."
+            )
 
     async def form(self) -> FormData:
         if self._form is None:
@@ -540,14 +589,19 @@ class Request:
                     max_request_size,
                     memory_limit,
                     max_field_size,
+                    max_part_header_size,
+                    max_parts,
                     temp_dir,
                 ) = self._resolve_upload_limits()
+                self._validate_multipart_content_length(max_request_size)
                 parser = MultipartParser(
                     boundary,
                     max_file_size=max_file_size,
                     max_request_size=max_request_size,
                     memory_limit=memory_limit,
                     max_field_size=max_field_size,
+                    max_part_header_size=max_part_header_size,
+                    max_parts=max_parts,
                     temp_dir=temp_dir,
                 )
                 if self._body is not None:
@@ -574,6 +628,12 @@ class Request:
     async def file(self, name: str) -> UploadedFile | None:
         form_data = await self.form()
         return form_data.get_file(name)
+
+    @overload
+    async def files(self, name: str) -> list[UploadedFile]: ...
+
+    @overload
+    async def files(self, name: None = None) -> dict[str, list[UploadedFile]]: ...
 
     async def files(
         self, name: str | None = None
@@ -620,7 +680,7 @@ class Request:
             ):
                 try:
                     form_data = await self.form()
-                except (HttpException, ValueError, UnicodeDecodeError) as exc:
+                except (HttpException, ValueError) as exc:
                     if isinstance(exc, (PayloadTooLargeError, ClientDisconnect)) or not _preload:
                         raise
                     if key is not None:
@@ -629,8 +689,11 @@ class Request:
                 for k, vals in form_data.fields_list.items():
                     merged[k] = vals[0] if len(vals) == 1 else list(vals)
                 for k, flist in form_data.files_list.items():
-                    if k not in merged:
+                    if k not in form_data.fields_list:
                         merged[k] = flist[0] if len(flist) == 1 else list(flist)
+                for k in form_data.empty_file_fields:
+                    if k not in form_data.fields_list and k not in form_data.files_list:
+                        merged.pop(k, None)
             elif (
                 media_type == "application/json"
                 or media_type.endswith("+json")
@@ -640,7 +703,7 @@ class Request:
                 if raw_bytes.strip():
                     try:
                         parsed = await self.json()
-                    except (HttpException, ValueError, UnicodeDecodeError) as exc:
+                    except (HttpException, ValueError) as exc:
                         if isinstance(exc, (PayloadTooLargeError, ClientDisconnect)) or not _preload:
                             raise
                         if key is not None:
@@ -756,5 +819,7 @@ class Request:
 
     async def close(self) -> None:
         if self._form is not None:
-            await self._form.close()
-            self._form = None
+            try:
+                await self._form.close()
+            finally:
+                self._form = None

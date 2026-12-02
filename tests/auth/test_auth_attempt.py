@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
+import time
+import uuid
 from collections.abc import Generator
 from typing import Any, ClassVar
 
@@ -9,7 +12,13 @@ import pytest
 from swiftpy import Auth, Callback, Hash, TestClient
 from swiftpy.auth.auth_manager import _DUMMY_BCRYPT_HASH
 from swiftpy.auth.events import Attempting, Authenticated, Failed, Login, Logout
-from swiftpy.auth.user_context import format_remember_set_cookie
+from swiftpy.auth.jwt_issuer import JWTIssuer
+from swiftpy.auth.token_blacklist import TokenBlacklist
+from swiftpy.auth.user_context import (
+    build_remember_cookie_value,
+    format_remember_set_cookie,
+    verify_remember_cookie_value,
+)
 from swiftpy.core.application import Application
 from swiftpy.core.container import bind_container
 from swiftpy.core.context import Context
@@ -21,6 +30,7 @@ from swiftpy.database.orm.model import (
 from swiftpy.database.orm.relationships import HasOne
 from swiftpy.database.pool import DatabasePool
 from swiftpy.events.dispatcher import EventDispatcher
+from swiftpy.filesystem.uploads.uploaded_file import UploadedFile
 from swiftpy.http.request import Request
 from swiftpy.http.response import json_response
 
@@ -52,7 +62,7 @@ class AttemptUser(Model):
     activeSubscription = HasOne("AttemptSubscription", foreign_key="user_id")
 
     def is_not_banned(self) -> bool:
-        return not bool(self.banned)
+        return not self.banned
 
 
 class AttemptSubscription(Model):
@@ -221,6 +231,9 @@ async def test_attempt_basic_and_extra_bool_conditions(attempt_app: Application)
 
 @pytest.mark.asyncio
 async def test_attempt_with_callback_and_has(attempt_app: Application) -> None:
+    def _has_active_sub(q: Any) -> Any:
+        return q.has("activeSubscription")
+
     with bind_container(attempt_app.container):
         # Closure passed via Callback key as requested
         assert (
@@ -228,7 +241,7 @@ async def test_attempt_with_callback_and_has(attempt_app: Application) -> None:
                 {
                     "email": "alice@example.com",
                     "password": "secret123",
-                    Callback(lambda q: q.has("activeSubscription")): True,
+                    Callback(_has_active_sub): True,
                 }
             )
             is True
@@ -241,7 +254,7 @@ async def test_attempt_with_callback_and_has(attempt_app: Application) -> None:
                 {
                     "email": "bob@example.com",
                     "password": "secret123",
-                    "sub": lambda q: q.has("activeSubscription"),
+                    "sub": _has_active_sub,
                 }
             )
             is False
@@ -250,12 +263,15 @@ async def test_attempt_with_callback_and_has(attempt_app: Application) -> None:
 
 @pytest.mark.asyncio
 async def test_attempt_when_sync_and_async_closures(attempt_app: Application) -> None:
+    def _is_not_banned(user: AttemptUser) -> bool:
+        return user.is_not_banned()
+
     with bind_container(attempt_app.container):
         # Allowed user passes sync Callback check
         assert (
             await Auth.attempt_when(
                 {"email": "alice@example.com", "password": "secret123"},
-                Callback(lambda user: user.is_not_banned()),
+                Callback(_is_not_banned),
             )
             is True
         )
@@ -265,7 +281,7 @@ async def test_attempt_when_sync_and_async_closures(attempt_app: Application) ->
         assert (
             await Auth.attemptWhen(
                 {"email": "carol@example.com", "password": "secret123"},
-                Callback(lambda user: user.is_not_banned()),
+                Callback(_is_not_banned),
             )
             is False
         )
@@ -378,12 +394,24 @@ async def test_login_using_id_and_once_and_events(attempt_app: Application) -> N
         events_seen.append("attempting")
         attempting_payloads.append(ev.credentials)
 
+    def _on_authenticated(_: Authenticated) -> None:
+        events_seen.append("authenticated")
+
+    def _on_login(_: Login) -> None:
+        events_seen.append("login")
+
+    def _on_failed(_: Failed) -> None:
+        events_seen.append("failed")
+
+    def _on_logout(_: Logout) -> None:
+        events_seen.append("logout")
+
     dispatcher = EventDispatcher.get_instance()
     dispatcher.listen(Attempting, _on_attempting)
-    dispatcher.listen(Authenticated, lambda _: events_seen.append("authenticated"))
-    dispatcher.listen(Login, lambda _: events_seen.append("login"))
-    dispatcher.listen(Failed, lambda _: events_seen.append("failed"))
-    dispatcher.listen(Logout, lambda _: events_seen.append("logout"))
+    dispatcher.listen(Authenticated, _on_authenticated)
+    dispatcher.listen(Login, _on_login)
+    dispatcher.listen(Failed, _on_failed)
+    dispatcher.listen(Logout, _on_logout)
 
     with bind_container(attempt_app.container):
         alice = await AttemptUser.where("email", "alice@example.com").first_or_fail()
@@ -585,12 +613,15 @@ async def test_attempt_when_async_success_falsy_and_exception_propagation(
         assert Auth.guest() is True
 
         # Callback passed as dict value works just like dict key
+        def _has_active_sub_val(q: Any) -> Any:
+            return q.has("activeSubscription")
+
         assert (
             await Auth.attempt(
                 {
                     "email": "alice@example.com",
                     "password": "secret123",
-                    "subscription_check": Callback(lambda q: q.has("activeSubscription")),
+                    "subscription_check": Callback(_has_active_sub_val),
                 }
             )
             is True
@@ -684,15 +715,19 @@ async def test_auth_events_strip_all_sensitive_credentials(
     failed_events: list[dict[str, Any]] = []
     aliased_attempting: list[dict[str, Any]] = []
 
+    def _on_sanitize_attempting(ev: Attempting) -> None:
+        attempting_events.append(dict(ev.credentials))
+
+    def _on_sanitize_failed(ev: Failed) -> None:
+        failed_events.append(dict(ev.credentials))
+
+    def _on_sanitize_aliased(ev: Attempting) -> None:
+        aliased_attempting.append(dict(ev.credentials))
+
     dispatcher = EventDispatcher.get_instance()
-    dispatcher.listen(
-        Attempting, lambda ev: attempting_events.append(dict(ev.credentials))
-    )
-    dispatcher.listen(Failed, lambda ev: failed_events.append(dict(ev.credentials)))
-    dispatcher.listen(
-        "auth.attempting",
-        lambda ev: aliased_attempting.append(dict(ev.credentials)),
-    )
+    dispatcher.listen(Attempting, _on_sanitize_attempting)
+    dispatcher.listen(Failed, _on_sanitize_failed)
+    dispatcher.listen("auth.attempting", _on_sanitize_aliased)
 
     prev_model = attempt_app.config.get("auth.model")
     attempt_app.config.set("auth.model", EventSanitizeUser)
@@ -861,3 +896,74 @@ async def test_remember_me_flags_false_mode_deleted_user_rotation_and_logout_all
     temp_cookie = temp_login.headers.getlist("set-cookie")[0].split(";", 1)[0]
     await temp.delete()
     assert (await client.get("/me", headers={"Cookie": temp_cookie})).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_auth_empty_filter_credentials_rejected_and_uploaded_file_rejected(
+    attempt_app: Application,
+) -> None:
+    """Empty-filter credentials like {'password': ...} must never query the first user row."""
+    with bind_container(attempt_app.container):
+        # Password matches Alice's password, but no identifier/filter was supplied -> must fail closed
+        assert await Auth.attempt({"password": "secret123"}) is False
+        assert Auth.check() is False
+
+        with tempfile.SpooledTemporaryFile() as spool:
+            upload = UploadedFile(spool, "id.png", "image/png", 0)
+            with pytest.raises(TypeError, match="UploadedFile"):
+                await Auth.attempt({"email": upload, "password": "secret123"})
+
+
+@pytest.mark.asyncio
+async def test_remember_cookie_server_side_expiry_and_legacy_rejection(
+    attempt_app: Application,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [2_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+
+    signed = build_remember_cookie_value(
+        42, "rem_tok_secret", config=attempt_app.config, ttl=60
+    )
+    assert len(signed.split(".")) == 4
+    assert verify_remember_cookie_value(signed, config=attempt_app.config) == (
+        "42",
+        "rem_tok_secret",
+    )
+
+    # Past server-enforced expiration -> rejected even with valid HMAC
+    now[0] += 61.0
+    assert verify_remember_cookie_value(signed, config=attempt_app.config) is None
+
+    # Legacy 3-part format without embedded exp is rejected fail-closed
+    parts = signed.split(".")
+    legacy_three_part = f"{parts[0]}.{parts[1]}.{parts[3]}"
+    assert verify_remember_cookie_value(legacy_three_part, config=attempt_app.config) is None
+
+
+@pytest.mark.asyncio
+async def test_auth_logout_revokes_same_request_context_tokens(
+    attempt_app: Application,
+) -> None:
+    issuer = JWTIssuer(secret="same-request-logout-test-secret-32bytes!!")
+    blacklist = TokenBlacklist(prefix=f"test_same_req_logout_{uuid.uuid4().hex[:8]}:", issuer=issuer)
+    await blacklist.clear()
+    attempt_app.container.instance(JWTIssuer, issuer)
+    attempt_app.container.instance(TokenBlacklist, blacklist)
+
+    try:
+        with bind_container(attempt_app.container):
+            alice = await AttemptUser.where("email", "alice@example.com").first_or_fail()
+            await Auth.login(alice)
+            access_tok = Auth.access_token()
+            refresh_tok = Auth.refresh_token()
+            assert access_tok is not None and refresh_tok is not None
+
+            await Auth.logout(blacklist=blacklist, issuer=issuer)
+            acc_payload = issuer.decode_token(access_tok, verify_exp=False)
+            ref_payload = issuer.decode_token(refresh_tok, verify_exp=False)
+            assert await blacklist.is_revoked(acc_payload["jti"]) is True
+            assert await blacklist.is_revoked(ref_payload["jti"]) is True
+    finally:
+        await blacklist.clear()
+        await blacklist.close()

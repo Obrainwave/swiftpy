@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Self, TypeGuard, TypeVar, overload
 from weakref import WeakKeyDictionary
 
 from swiftpy.database.transaction import get_active_connection
+from swiftpy.filesystem.uploads.validators import file_inspection_scope
 from swiftpy.validation.exceptions import (
     ValidationException,
     _extract_first_error,
@@ -30,8 +31,15 @@ from swiftpy.validation.rules.builtin import (
     UrlRule,
 )
 from swiftpy.validation.rules.exists import ExistsRule
+from swiftpy.validation.rules.file import (
+    ExtensionsRule,
+    FileRule,
+    ImageRule,
+    MimesRule,
+    MimeTypesRule,
+)
 from swiftpy.validation.rules.registry import RuleRegistry, default_registry
-from swiftpy.validation.rules.required import NullableRule, RequiredRule
+from swiftpy.validation.rules.required import NullableRule, RequiredRule, SometimesRule
 from swiftpy.validation.rules.unique import UniqueRule
 
 if TYPE_CHECKING:
@@ -55,6 +63,7 @@ _RULE_INVOKER_CACHE: WeakKeyDictionary[
 _RULE_ALIAS_MAP: dict[type[Any], tuple[str, ...]] = {
     RequiredRule: ("required",),
     NullableRule: ("nullable",),
+    SometimesRule: ("sometimes",),
     BailRule: ("bail",),
     StrRule: ("str", "string"),
     EmailRule: ("email",),
@@ -70,7 +79,39 @@ _RULE_ALIAS_MAP: dict[type[Any], tuple[str, ...]] = {
     RegexRule: ("regex",),
     UniqueRule: ("unique",),
     ExistsRule: ("exists",),
+    FileRule: ("file",),
+    ImageRule: ("image",),
+    MimesRule: ("mimes",),
+    MimeTypesRule: ("mimetypes",),
+    ExtensionsRule: ("extensions",),
 }
+
+
+def _is_uploaded_file_instance(value: object) -> bool:
+    return getattr(type(value), "_is_swiftpy_uploaded_file", False) is True
+
+
+def _clone_validated_value(value: Any) -> Any:
+    """Clone containers safely while fast-pathing primitives and preserving UploadedFile handles."""
+    if value is None or isinstance(value, (str, int, float, bool, bytes)):
+        return value
+    if _is_uploaded_file_instance(value):
+        return value
+    if isinstance(value, ValidatedData):
+        declared: frozenset[str] = getattr(value, "_declared_fields", frozenset())
+        return ValidatedData(
+            {k: _clone_validated_value(v) for k, v in value.items()},
+            _declared_fields=declared,
+        )
+    if isinstance(value, dict):
+        return {k: _clone_validated_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_validated_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_clone_validated_value(item) for item in value)
+    if isinstance(value, set):
+        return {_clone_validated_value(item) for item in value}
+    return copy.deepcopy(value)
 
 
 def _get_rule_invoker_info(rule: Any) -> tuple[int, bool]:
@@ -115,10 +156,12 @@ def _rule_sort_key(rule: Any) -> tuple[int, int]:
     """Sort rules canonically so type coercion runs deterministically before constraint evaluation."""
     if isinstance(rule, RequiredRule):
         return (0, 0)
-    if isinstance(rule, NullableRule):
+    if isinstance(rule, SometimesRule) or getattr(rule, "is_sometimes_rule", False):
         return (0, 1)
-    if isinstance(rule, BailRule) or getattr(rule, "is_bail_rule", False):
+    if isinstance(rule, NullableRule) or getattr(rule, "is_nullable_rule", False):
         return (0, 2)
+    if isinstance(rule, BailRule) or getattr(rule, "is_bail_rule", False):
+        return (0, 3)
     if isinstance(rule, StrRule):
         return (1, 0)
     if isinstance(rule, EmailRule):
@@ -129,6 +172,10 @@ def _rule_sort_key(rule: Any) -> tuple[int, int]:
         return (1, 3)
     if isinstance(rule, BoolRule):
         return (1, 4)
+    if isinstance(rule, FileRule):
+        return (1, 5)
+    if isinstance(rule, ImageRule):
+        return (1, 6)
     return (2, 0)
 
 
@@ -403,13 +450,17 @@ def _expand_wildcard_targets(
         if seg == "*":
             if current is None:
                 return
-            if not isinstance(current, (list, tuple)):
+            if _is_uploaded_file_instance(current):
+                items: list[Any] | tuple[Any, ...] = [current]
+            elif isinstance(current, (list, tuple)):
+                items = current
+            else:
                 parent_name = ".".join(field_parts) or pattern
                 structural_errors.setdefault(parent_name, []).append(
                     f"The {parent_name} field must be a list."
                 )
                 return
-            for idx, item in enumerate(current):
+            for idx, item in enumerate(items):
                 next_fields = [*field_parts, str(idx)]
                 next_keys: list[str | int] = [*path_keys, idx]
                 if seg_idx == len(segments) - 1:
@@ -468,25 +519,31 @@ def _assign_nested_value(
         return
     root_key = str(path_keys[0])
     if root_key not in validated_data and root_key in source_data:
-        validated_data[root_key] = copy.deepcopy(source_data[root_key])
+        validated_data[root_key] = _clone_validated_value(source_data[root_key])
     if len(path_keys) == 1:
-        validated_data[root_key] = value
+        validated_data[root_key] = _clone_validated_value(value)
         return
+    if isinstance(path_keys[1], int) and _is_uploaded_file_instance(
+        validated_data.get(root_key)
+    ):
+        validated_data[root_key] = [validated_data[root_key]]
     cur: Any = validated_data.get(root_key)
     for step in path_keys[1:-1]:
         if isinstance(step, int) and isinstance(cur, list) and 0 <= step < len(cur):
             next_cur: Any = cur[step]
             cur = next_cur
         elif isinstance(step, str) and isinstance(cur, dict) and step in cur:
+            if _is_uploaded_file_instance(cur[step]):
+                cur[step] = [cur[step]]
             cur = cur[step]
         else:
             return
     last = path_keys[-1]
     if isinstance(last, int):
         if isinstance(cur, list) and 0 <= last < len(cur):
-            cur[last] = value
+            cur[last] = _clone_validated_value(value)
     elif isinstance(cur, dict):
-        cur[last] = value
+        cur[last] = _clone_validated_value(value)
 
 
 class Validator:
@@ -578,70 +635,71 @@ class Validator:
 
         all_targets = [*direct_targets, *wildcard_targets]
 
-        if self.stop_on_first_error:
-            if errors:
-                first_k = next(iter(errors))
-                return ValidationResult(
-                    is_valid=False,
-                    errors={first_k: [errors[first_k][0]]},
-                    validated_data={},
-                    _single_error=True,
-                    schema_fields=self._declared_fields,
-                )
-            results: list[tuple[tuple[str | int, ...], tuple[str, list[str], Any]]] = []
-            for field_name, path_keys, rules, present, raw_val, template_field in all_targets:
-                res = await self._validate_field(
-                    field_name,
-                    rules,
-                    field_present=present,
-                    raw_value=raw_val,
-                    template_field=template_field,
-                )
-                if res[1]:
+        with file_inspection_scope():
+            if self.stop_on_first_error:
+                if errors:
+                    first_k = next(iter(errors))
                     return ValidationResult(
                         is_valid=False,
-                        errors={res[0]: [res[1][0]]},
+                        errors={first_k: [errors[first_k][0]]},
                         validated_data={},
                         _single_error=True,
                         schema_fields=self._declared_fields,
                     )
-                results.append((path_keys, res))
-        elif get_active_connection() is not None:
-            results = [
-                (
-                    path_keys,
-                    await self._validate_field(
+                results: list[tuple[tuple[str | int, ...], tuple[str, list[str], Any]]] = []
+                for field_name, path_keys, rules, present, raw_val, template_field in all_targets:
+                    res = await self._validate_field(
                         field_name,
                         rules,
                         field_present=present,
                         raw_value=raw_val,
                         template_field=template_field,
-                    ),
-                )
-                for field_name, path_keys, rules, present, raw_val, template_field in all_targets
-            ]
-        else:
-            coros = [
-                self._validate_field(
-                    field_name,
-                    rules,
-                    field_present=present,
-                    raw_value=raw_val,
-                    template_field=template_field,
-                )
-                for field_name, _pk, rules, present, raw_val, template_field in all_targets
-            ]
-            raw_results = list(await asyncio.gather(*coros))
-            results = [
-                (all_targets[idx][1], res) for idx, res in enumerate(raw_results)
-            ]
+                    )
+                    if res[1]:
+                        return ValidationResult(
+                            is_valid=False,
+                            errors={res[0]: [res[1][0]]},
+                            validated_data={},
+                            _single_error=True,
+                            schema_fields=self._declared_fields,
+                        )
+                    results.append((path_keys, res))
+            elif get_active_connection() is not None:
+                results = [
+                    (
+                        path_keys,
+                        await self._validate_field(
+                            field_name,
+                            rules,
+                            field_present=present,
+                            raw_value=raw_val,
+                            template_field=template_field,
+                        ),
+                    )
+                    for field_name, path_keys, rules, present, raw_val, template_field in all_targets
+                ]
+            else:
+                coros = [
+                    self._validate_field(
+                        field_name,
+                        rules,
+                        field_present=present,
+                        raw_value=raw_val,
+                        template_field=template_field,
+                    )
+                    for field_name, _pk, rules, present, raw_val, template_field in all_targets
+                ]
+                raw_results = list(await asyncio.gather(*coros))
+                results = [
+                    (all_targets[idx][1], res) for idx, res in enumerate(raw_results)
+                ]
 
         for path_keys, (field_name, field_errors, coerced_val) in results:
             if field_errors:
                 errors.setdefault(field_name, []).extend(field_errors)
             elif coerced_val is not _UNSET:
                 if len(path_keys) == 1:
-                    validated_data[field_name] = copy.deepcopy(coerced_val)
+                    validated_data[field_name] = _clone_validated_value(coerced_val)
                 else:
                     _assign_nested_value(validated_data, self.data, path_keys, coerced_val)
 
@@ -668,6 +726,10 @@ class Validator:
             isinstance(r, NullableRule) or getattr(r, "is_nullable_rule", False)
             for r in rules
         )
+        is_sometimes = any(
+            isinstance(r, SometimesRule) or getattr(r, "is_sometimes_rule", False)
+            for r in rules
+        )
         is_required = any(isinstance(r, RequiredRule) for r in rules)
         should_bail = (
             any(
@@ -684,6 +746,8 @@ class Validator:
 
         # 1. Field is absent
         if not field_present:
+            if is_sometimes:
+                return field_name, [], _UNSET
             if is_required:
                 req_rule = next(r for r in rules if isinstance(r, RequiredRule))
                 field_errors.append(
@@ -693,8 +757,18 @@ class Validator:
                 )
             return field_name, field_errors, _UNSET
 
-        # 2. Field is present and null / empty string
-        if (raw_value is None or raw_value == "") and is_nullable:
+        # 2. Field is present and null / empty string (required strictly takes precedence over nullable)
+        has_file_rule = any(
+            isinstance(
+                r,
+                (FileRule, ImageRule, MimesRule, MimeTypesRule, ExtensionsRule),
+            )
+            or getattr(r, "is_file_rule", False)
+            for r in rules
+        )
+        if (raw_value is None or raw_value == "") and is_nullable and not is_required:
+            if has_file_rule and raw_value == "":
+                return field_name, [], None
             return field_name, [], raw_value
 
         coerced_value = raw_value
@@ -704,9 +778,9 @@ class Validator:
 
         # 3. Evaluate rules sequentially for this field
         for rule in sorted_rules:
-            if isinstance(rule, (NullableRule, BailRule)) or getattr(
+            if isinstance(rule, (NullableRule, BailRule, SometimesRule)) or getattr(
                 rule, "is_bail_rule", False
-            ):
+            ) or getattr(rule, "is_sometimes_rule", False):
                 continue
 
             if (
@@ -723,11 +797,14 @@ class Validator:
                 )
             if not passed:
                 msg = self._get_rule_message(
-                    rule, field_name, template_field=template_field
+                    rule,
+                    field_name,
+                    template_field=template_field,
+                    value=coerced_value,
                 )
                 field_errors.append(msg)
-                # Stop further rules when required fails or bail is enabled
-                if isinstance(rule, RequiredRule) or should_bail:
+                # Stop further rules when required or file fails, or when bail is enabled
+                if isinstance(rule, (RequiredRule, FileRule)) or should_bail:
                     break
             else:
                 # Apply coercion if rule is type rule
@@ -809,6 +886,7 @@ class Validator:
         field_name: str,
         *,
         template_field: str | None = None,
+        value: Any = _UNSET,
     ) -> str:
         """Extract custom override or default error message from the rule."""
         if self.messages:
@@ -827,6 +905,11 @@ class Validator:
             for alias in aliases:
                 if alias in self.messages:
                     return self.messages[alias]
+
+        if value is not _UNSET and _is_uploaded_file_instance(value):
+            file_msg = getattr(rule, "file_message", None)
+            if callable(file_msg):
+                return str(file_msg(field_name))
 
         if hasattr(rule, "message"):
             attr = rule.message

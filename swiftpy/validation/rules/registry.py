@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from swiftpy.core.config import ConfigurationError
+from swiftpy.filesystem.uploads.uploaded_file import UploadedFile
+from swiftpy.filesystem.uploads.validators import is_size_with_unit, parse_size_to_bytes
 from swiftpy.validation.protocols import ValidatorRule
 from swiftpy.validation.rules.builtin import (
     BailRule,
@@ -22,7 +24,14 @@ from swiftpy.validation.rules.builtin import (
     UrlRule,
 )
 from swiftpy.validation.rules.exists import ExistsRule
-from swiftpy.validation.rules.required import NullableRule, RequiredRule
+from swiftpy.validation.rules.file import (
+    ExtensionsRule,
+    FileRule,
+    ImageRule,
+    MimesRule,
+    MimeTypesRule,
+)
+from swiftpy.validation.rules.required import NullableRule, RequiredRule, SometimesRule
 from swiftpy.validation.rules.unique import UniqueRule
 
 
@@ -77,19 +86,49 @@ def _parse_num(val: str) -> int | float:
         ) from exc
 
 
+def _parse_size_or_num(val: str) -> int | float | str:
+    clean = val.strip()
+    if not clean:
+        raise ConfigurationError("Numeric validation rule argument cannot be empty")
+    if is_size_with_unit(clean):
+        try:
+            parse_size_to_bytes(clean)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        return clean
+    return _parse_num(clean)
+
+
+def _parse_min(v: str) -> MinRule:
+    try:
+        return MinRule(_parse_size_or_num(v))
+    except (ValueError, TypeError) as exc:
+        raise ConfigurationError(str(exc)) from exc
+
+
+def _parse_max(v: str) -> MaxRule:
+    try:
+        return MaxRule(_parse_size_or_num(v))
+    except (ValueError, TypeError) as exc:
+        raise ConfigurationError(str(exc)) from exc
+
+
 def _parse_between(v: str) -> BetweenRule:
     parts = [p.strip() for p in v.split(",")]
     if len(parts) != 2 or not parts[0] or not parts[1]:
         raise ConfigurationError(
             f"between rule requires min and max arguments, e.g. 'between:1,10' (got '{v}')"
         )
-    min_val = _parse_num(parts[0])
-    max_val = _parse_num(parts[1])
-    if min_val > max_val:
+    min_val = _parse_size_or_num(parts[0])
+    max_val = _parse_size_or_num(parts[1])
+    if isinstance(min_val, str) != isinstance(max_val, str):
         raise ConfigurationError(
-            f"between rule min ({min_val}) cannot be greater than max ({max_val})"
+            f"between rule cannot mix numeric and size-unit arguments (got '{v}')"
         )
-    return BetweenRule(min_val, max_val)
+    try:
+        return BetweenRule(min_val, max_val)
+    except (ValueError, TypeError) as exc:
+        raise ConfigurationError(str(exc)) from exc
 
 
 def _parse_unique(v: str) -> UniqueRule:
@@ -153,6 +192,14 @@ def _parse_in_values(v: str) -> list[str]:
     return values
 
 
+def _parse_in(v: str) -> InRule:
+    return InRule(_parse_in_values(v))
+
+
+def _parse_not_in(v: str) -> NotInRule:
+    return NotInRule(_parse_in_values(v))
+
+
 def _parse_regex(v: str) -> RegexRule:
     pattern = v.strip()
     if not pattern:
@@ -166,8 +213,59 @@ def _parse_email(v: str = "") -> EmailRule:
     return EmailRule()
 
 
+def _parse_image(v: str = "") -> ImageRule:
+    if not v:
+        return ImageRule()
+    opt = v.strip().lower()
+    if opt in ("allow_svg", "svg"):
+        return ImageRule(allow_svg=True)
+    raise ConfigurationError(
+        f"Unsupported image rule option '{v}'. Expected no arguments or 'allow_svg'."
+    )
+
+
+def _parse_mimes(v: str) -> MimesRule:
+    values = [x.strip() for x in v.split(",") if x.strip()]
+    if not values:
+        raise ConfigurationError(
+            f"mimes rule requires at least one file type argument, e.g. 'mimes:jpg,png' (got '{v}')"
+        )
+    return MimesRule(values)
+
+
+def _parse_mimetypes(v: str) -> MimeTypesRule:
+    values = [x.strip() for x in v.split(",") if x.strip()]
+    if not values:
+        raise ConfigurationError(
+            f"mimetypes rule requires at least one MIME type argument, e.g. 'mimetypes:image/jpeg,image/png' (got '{v}')"
+        )
+    return MimeTypesRule(values)
+
+
+def _parse_extensions(v: str) -> ExtensionsRule:
+    values = [x.strip() for x in v.split(",") if x.strip()]
+    if not values:
+        raise ConfigurationError(
+            f"extensions rule requires at least one extension argument, e.g. 'extensions:jpg,png' (got '{v}')"
+        )
+    return ExtensionsRule(values)
+
+
 _REQUIRED_ARG_RULES: frozenset[str] = frozenset(
-    {"min", "max", "between", "in", "in_", "not_in", "regex", "unique", "exists"}
+    {
+        "min",
+        "max",
+        "between",
+        "in",
+        "in_",
+        "not_in",
+        "regex",
+        "unique",
+        "exists",
+        "mimes",
+        "mimetypes",
+        "extensions",
+    }
 )
 
 
@@ -184,6 +282,7 @@ class RuleRegistry:
     def _register_builtins(self) -> None:
         self.register("required", RequiredRule)
         self.register("nullable", NullableRule)
+        self.register("sometimes", SometimesRule)
         self.register("bail", BailRule)
         self.register("str", StrRule)
         self.register("string", StrRule)
@@ -194,17 +293,26 @@ class RuleRegistry:
         self.register("boolean", BoolRule)
         self.register("email", _parse_email)
         self.register("url", UrlRule)
-        self.register("min", lambda v: MinRule(_parse_num(v)))
-        self.register("max", lambda v: MaxRule(_parse_num(v)))
+        self.register("file", FileRule)
+        self.register("image", _parse_image)
+        self.register("mimes", _parse_mimes)
+        self.register("mimetypes", _parse_mimetypes)
+        self.register("extensions", _parse_extensions)
+        self.register("min", _parse_min)
+        self.register("max", _parse_max)
         self.register("between", _parse_between)
-        self.register("in", lambda v: InRule(_parse_in_values(v)))
-        self.register("in_", lambda v: InRule(_parse_in_values(v)))
-        self.register("not_in", lambda v: NotInRule(_parse_in_values(v)))
+        self.register("in", _parse_in)
+        self.register("in_", _parse_in)
+        self.register("not_in", _parse_not_in)
         self.register("regex", _parse_regex)
         self.register("unique", _parse_unique)
         self.register("exists", _parse_exists)
 
-    def register(self, name: str, rule_target: Any) -> None:
+    def register(
+        self,
+        name: str,
+        rule_target: ValidatorRule | type[Any] | Callable[..., Any],
+    ) -> None:
         """Register a custom rule by name."""
         self._rules[name.lower()] = rule_target
 
@@ -222,6 +330,8 @@ class RuleRegistry:
             return FloatRule()
         if rule_item is bool:
             return BoolRule()
+        if rule_item is UploadedFile:
+            return FileRule()
 
         # Already an instance of a rule
         if isinstance(rule_item, (ValidatorRule, RequiredRule, NullableRule)) or (
@@ -297,7 +407,10 @@ class RuleRegistry:
 default_registry = RuleRegistry()
 
 
-def register_rule(name: str, rule_target: Any) -> None:
+def register_rule(
+    name: str,
+    rule_target: ValidatorRule | type[Any] | Callable[..., Any],
+) -> None:
     """Public helper to register a custom rule with default registry."""
     default_registry.register(name, rule_target)
 

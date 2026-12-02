@@ -9,13 +9,13 @@ logic here avoids duplicating user-model resolution across the auth modules.
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import hmac
 import importlib
 import logging
 import os
 import secrets
+import time
 import types
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated, Any, Union, get_args, get_origin
@@ -169,7 +169,7 @@ def current_model_for_subject(sub: str) -> Model | None:
 
 
 def _safe_fields(source: Mapping[str, Any]) -> dict[str, Any]:
-    return {str(k): v for k, v in source.items() if k not in SENSITIVE_USER_KEYS}
+    return {k: v for k, v in source.items() if k not in SENSITIVE_USER_KEYS}
 
 
 def extract_subject_and_user(
@@ -394,7 +394,7 @@ def _resolve_active_config(config: Config | None = None) -> Config | None:
 def _is_debug_mode(config: Config | None = None) -> bool:
     cfg = _resolve_active_config(config)
     if cfg is None:
-        app_env = str(os.environ.get("APP_ENV") or "development").lower()
+        app_env = (os.environ.get("APP_ENV") or "development").lower()
         return app_env not in ("production", "prod")
     app_env = str(cfg.get("app.env") or cfg.get("env") or "development").lower()
     debug_val = cfg.get("app.debug") if cfg.get("app.debug") is not None else cfg.get("debug")
@@ -483,7 +483,7 @@ def _b64url_decode_str(encoded: str) -> str | None:
     try:
         raw = base64.urlsafe_b64decode(padded.encode("ascii"))
         return raw.decode("utf-8")
-    except (ValueError, binascii.Error, UnicodeDecodeError):
+    except ValueError:
         return None
 
 
@@ -492,11 +492,18 @@ def build_remember_cookie_value(
     remember_token: str,
     *,
     config: Config | None = None,
+    ttl: int | None = None,
 ) -> str:
-    """Create an HMAC-SHA256 signed remember-me cookie payload for ``(user_id, remember_token)``."""
+    """Create an HMAC-SHA256 signed remember-me cookie payload with embedded expiration."""
     encoded_id = _b64url_encode_str(str(user_id))
     encoded_tok = _b64url_encode_str(remember_token)
-    payload = f"{encoded_id}.{encoded_tok}"
+    resolved_ttl = (
+        ttl
+        if (ttl is not None and not isinstance(ttl, bool) and ttl > 0)
+        else resolve_remember_cookie_ttl(config)
+    )
+    exp = int(time.time()) + resolved_ttl
+    payload = f"{encoded_id}.{encoded_tok}.{exp}"
     signing_key = resolve_remember_signing_key(config)
     sig = hmac.new(signing_key, payload.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
@@ -507,17 +514,19 @@ def verify_remember_cookie_value(
     *,
     config: Config | None = None,
 ) -> tuple[str, str] | None:
-    """Verify a signed remember-me cookie value and return ``(user_id_str, remember_token)``."""
+    """Verify a signed remember-me cookie value (including server-side expiration) and return ``(user_id_str, remember_token)``."""
     if not isinstance(raw_cookie, str) or not raw_cookie:
         return None
     parts = raw_cookie.strip().split(".")
-    if len(parts) != 3:
+    if len(parts) != 4:
         return None
-    encoded_id, encoded_tok, provided_sig = parts
-    if not encoded_id or not encoded_tok or not provided_sig:
+    encoded_id, encoded_tok, exp_str, provided_sig = parts
+    if not encoded_id or not encoded_tok or not exp_str or not provided_sig:
+        return None
+    if not exp_str.isdigit():
         return None
 
-    payload = f"{encoded_id}.{encoded_tok}"
+    payload = f"{encoded_id}.{encoded_tok}.{exp_str}"
     try:
         signing_key = resolve_remember_signing_key(config)
     except ConfigurationError:
@@ -526,6 +535,9 @@ def verify_remember_cookie_value(
         signing_key, payload.encode("ascii"), hashlib.sha256
     ).hexdigest()
     if not hmac.compare_digest(provided_sig, expected_sig):
+        return None
+
+    if time.time() >= int(exp_str):
         return None
 
     user_id_str = _b64url_decode_str(encoded_id)
@@ -618,7 +630,7 @@ def format_remember_set_cookie(
     """Build `(cookie_name, Set-Cookie header value)` for a remember-me cookie."""
     name = resolve_remember_cookie_name(config)
     ttl = resolve_remember_cookie_ttl(config)
-    value = build_remember_cookie_value(user_id, remember_token, config=config)
+    value = build_remember_cookie_value(user_id, remember_token, config=config, ttl=ttl)
     header = _build_remember_cookie_parts(
         name,
         value,

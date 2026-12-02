@@ -111,7 +111,11 @@ async def throttle_app(ensure_db_pool: DatabasePool) -> Application:
 @pytest.mark.asyncio
 async def test_default_lockout_and_events_and_reset(throttle_app: Application) -> None:
     lockouts: list[Lockout] = []
-    EventDispatcher.get_instance().listen(Lockout, lambda ev: lockouts.append(ev))
+
+    def _on_lockout(ev: Lockout) -> None:
+        lockouts.append(ev)
+
+    EventDispatcher.get_instance().listen(Lockout, _on_lockout)
 
     with bind_container(throttle_app.container):
         for idx in range(5):
@@ -569,7 +573,15 @@ async def test_throttle_identifier_cap_spans_ips_and_is_off_by_default() -> None
 
     assert await capped.too_many_attempts(user, "192.0.2.77") is True
     assert await capped.available_in(user, "192.0.2.77") > 0
+    assert await capped.retries_left(user, "192.0.2.77") == 0
     assert await capped.too_many_attempts("other@example.com", "192.0.2.77") is False
+
+    # Before lockout, retries_left reflects the stricter of per-IP and global identifier caps
+    await capped.clear(user, "192.0.2.77")
+    assert await capped.retries_left(user, "192.0.2.77") == 3
+    await capped.hit(user, "198.51.100.10")
+    await capped.hit(user, "198.51.100.11")
+    assert await capped.retries_left(user, "192.0.2.77") == 1
 
     await capped.clear(user, "192.0.2.77")
     assert await capped.too_many_attempts(user, "192.0.2.77") is False
