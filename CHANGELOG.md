@@ -4,6 +4,20 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-03
+
+### Added
+- **Dictionary & List Support Helpers (`swiftpy/support/arr.py`, `swiftpy/support/__init__.py`, `swiftpy/helpers/helper.py`, `swiftpy/helpers/__init__.py`, `swiftpy/__init__.py`):**
+  - Added the zero-dependency, stdlib-only `Arr` utility facade exported from `swiftpy.support`, `swiftpy.helpers`, and lazily from top-level `swiftpy` (`_EXPORT_MAP` / `TYPE_CHECKING` / `__all__`).
+  - **Dot-Notation Access & Typed Guards:** Added `Arr.dict()` and `Arr.list()` (strictly typed dict/list dot-notation retrieval raising `TypeError` on wrong types or missing keys), `Arr.get()`, `Arr.exists()` (top-level only), `Arr.has()`, `Arr.has_all()`, and `Arr.has_any()` (preferring literal key matches before dot traversal and preserving explicit `None` values).
+  - **In-Place Dot-Notation Mutators:** Added `Arr.set()`, `Arr.forget()` (deleting sibling list indices safely in descending order), `Arr.pull()`, and `Arr.push()` (creating missing intermediate dicts and leaf lists while refusing to clobber non-list leaves or scalar intermediates).
+  - **Reshaping, Filtering & Projection:** Added non-mutating `Arr.collapse()` (list and dict modes), `Arr.cross_join()` (sequence and mapping modes), `Arr.divide()`, cycle-guarded `Arr.flatten(data, depth=None)`, `Arr.wrap()`, `Arr.only()`, copy-on-write `Arr.except_()`, `Arr.except_values(..., strict=...)`, type-narrowing `Arr.where_not_null()`, `Arr.pluck()` (with `*` wildcard and explicit segment-sequence support), and `Arr.select()` (including zero-import `Model`, `ModelCollection`, `BaseSchema`, `ValidatedData`, and dataclass inspection with private `_attr` rejection and lazy-load safety).
+  - **Predicates, Transforms, Sorting, Sampling & Query Strings:** Added `Arr.every()`, `Arr.some()`, `Arr.first()`, `Arr.last()` (passing true forward index to 2-arg callbacks), `Arr.map()` (preserving dict keys and handling optional-2nd-param Python builtins like `int`, `str.strip`, `round`), `Arr.map_spread()`, `Arr.reject()`, `Arr.partition()`, stable `Arr.sort()` & `Arr.sort_desc()`, iterator-safe `Arr.take()`, isolated-PRNG `Arr.random()` & `Arr.shuffle()`, `Arr.join()`, and cycle-guarded RFC 3986 `Arr.query()`.
+  - **Static Typing, Tests, CI & Documentation:** Added `tests/support/test_arr.py`, `tests/typing/test_v043_arr_helpers_typing.py` (`mypy --strict` + `pyrefly` `assert_type` verification), [Helpers & Support Utilities](documentations/2026-11-15-helpers-and-support-utilities.md), CI wheel-smoke `Arr` contracts, and bumped `swiftpy-framework` to `0.4.3`.
+
+### Changed
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` dependency floor (`swiftpy/console/commands/new.py`), `tests/console/test_phase9_cli_remediation.py`, [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [Core Kernel & Config](documentations/2026-11-15-core-application-di-and-config.md), [Documentation Plan](docs/2026-11-14_documentation_plan.md), [README.md](README.md), and `uv.lock` to `0.4.3`.
+
 ## [0.4.2] - 2026-12-02
 
 ### Added

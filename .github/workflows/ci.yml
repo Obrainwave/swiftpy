@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ config/ app/ routes/ database/ main.py tests/typing/
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/arr.py config/ app/ routes/ database/ main.py tests/typing/
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -205,9 +205,10 @@ jobs:
             cat <<'EOF' > v041_typing_contract_smoke.py
           from __future__ import annotations
 
-          from typing import assert_type
+          from typing import Any, assert_type
 
           from swiftpy import (
+              Arr,
               Auth,
               AuthProxy,
               AuthUser,
@@ -274,6 +275,25 @@ jobs:
               _p = Pivot({"role": "member"})
               _ = (user.make_visible(["id"]), rows.to_dict(), _p.to_dict())
               return rows
+
+
+          def check_arr_v043_contracts() -> str:
+              payload: dict[str, Any] = {"name": "Joe", "langs": ["Python", "SQL"], "meta": {"ok": 1}}
+              _d = assert_type(Arr.dict(payload, "meta"), dict[Any, Any])
+              _l = assert_type(Arr.list(payload, "langs"), list[Any])
+              _keys, _vals = assert_type(Arr.divide({"a": 1}), tuple[list[str], list[int]])
+              _flat = assert_type(Arr.collapse([[1, 2], [3]]), list[int])
+              _clean = assert_type(Arr.where_not_null([1, None, 2]), list[int])
+              _mapped = assert_type(Arr.map({"k": "v"}, lambda v, k: f"{k}:{v}"), dict[str, str])
+              _spread = assert_type(Arr.map_spread([(1, 2), (3, 4)], lambda a, b: a + b), list[int])
+              maybe_num: int | None = 1
+              _wrapped = assert_type(Arr.wrap("SwiftPY"), list[str])
+              _wrapped_opt = assert_type(Arr.wrap(maybe_num), list[int])
+              preserve_flag: bool = True
+              _rand = assert_type(Arr.random({"a": 1, "b": 2}, 1, preserve_keys=preserve_flag), dict[str, int] | list[int])
+              _q = assert_type(Arr.query({"name": "Taylor", "order": {"column": "id"}}), str)
+              _ = (_d, _l, _keys, _vals, _flat, _clean, _mapped, _spread, _wrapped, _wrapped_opt, _rand)
+              return _q
 
 
           def check_auth_contracts() -> AuthUser:
