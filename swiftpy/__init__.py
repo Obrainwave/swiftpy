@@ -110,6 +110,7 @@ if TYPE_CHECKING:
         Visibility,
     )
     from swiftpy.helpers.helper import (
+        Arr,
         app,
         cache,
         config,
@@ -259,6 +260,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'AgentTask': ('swiftpy.ai.agents', 'AgentTask'),
     'ApiKeyGuard': ('swiftpy.auth', 'ApiKeyGuard'),
     'Application': ('swiftpy.core.application', 'Application'),
+    'Arr': ('swiftpy.support.arr', 'Arr'),
     'Attachment': ('swiftpy.mail', 'Attachment'),
     'Auth': ('swiftpy.auth', 'Auth'),
     'AuthManager': ('swiftpy.auth', 'AuthManager'),
@@ -513,6 +515,7 @@ __all__ = [
     'AgentTask',
     'ApiKeyGuard',
     'Application',
+    'Arr',
     'Attachment',
     'Auth',
     'AuthManager',

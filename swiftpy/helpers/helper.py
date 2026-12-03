@@ -19,6 +19,7 @@ from swiftpy.queue.dispatcher import QueueDispatcher
 from swiftpy.queue.job import Job
 from swiftpy.scheduling.scheduler import Scheduler
 from swiftpy.schemas.base import BaseSchema
+from swiftpy.support.arr import Arr
 from swiftpy.support.hashing import (
     hash_password,
     hash_password_async,
@@ -336,6 +337,7 @@ def isset(data: Any, *keys: Any) -> bool:
 
 
 __all__ = [
+    "Arr",
     "app",
     "cache",
     "config",

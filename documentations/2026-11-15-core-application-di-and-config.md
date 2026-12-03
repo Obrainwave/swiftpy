@@ -419,7 +419,7 @@ async def run_batch_job() -> None:
 
 ## Helper Functions (`isset`, `env`, `config`, ...)
 
-SwiftPY exports convenience helpers from `swiftpy.helpers` and the top-level `swiftpy` package:
+SwiftPY exports convenience helpers from `swiftpy.helpers`, `swiftpy.support`, and the top-level `swiftpy` package (see the dedicated [Helpers & Support Utilities (`Arr`, `isset`, `snake_case`, `pluralize`, `Hash`)](2026-11-15-helpers-and-support-utilities.md) guide for full `Arr` dot-notation and collection helper coverage):
 
 ```python
 from swiftpy import isset

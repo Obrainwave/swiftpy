@@ -6,6 +6,7 @@ Cross-cutting helper functions and configuration resolvers.
 
 from __future__ import annotations
 
+from swiftpy.support.arr import Arr
 from swiftpy.support.hashing import (
     DEFAULT_BCRYPT_ROUNDS,
     MAX_BCRYPT_ROUNDS,
@@ -24,6 +25,7 @@ __all__ = [
     "DEFAULT_BCRYPT_ROUNDS",
     "MAX_BCRYPT_ROUNDS",
     "MIN_BCRYPT_ROUNDS",
+    "Arr",
     "Hash",
     "build_redis_url",
     "hash_password",
