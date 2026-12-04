@@ -101,6 +101,7 @@ def test_dump_formatting_cycles_truncation_and_production_silencing(
     # Config instances and ORM __hidden__ fields are redacted in dump()
     class _SecretUser(Model):
         __table__ = "users"
+        __guarded__ = []
         __hidden__ = ["password"]
         id: int
         email: str
