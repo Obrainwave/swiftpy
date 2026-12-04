@@ -26,6 +26,7 @@ from swiftpy.support.hashing import (
     verify_password,
     verify_password_async,
 )
+from swiftpy.support.number import Number
 from swiftpy.support.strings import pluralize, snake_case
 from swiftpy.validation.form_request import FormRequest
 from swiftpy.websockets.manager import WebSocketManager
@@ -338,6 +339,7 @@ def isset(data: Any, *keys: Any) -> bool:
 
 __all__ = [
     "Arr",
+    "Number",
     "app",
     "cache",
     "config",

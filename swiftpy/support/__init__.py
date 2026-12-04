@@ -18,6 +18,7 @@ from swiftpy.support.hashing import (
     verify_password,
     verify_password_async,
 )
+from swiftpy.support.number import Number
 from swiftpy.support.redis_config import build_redis_url, resolve_redis_params
 from swiftpy.support.strings import pluralize, snake_case
 
@@ -27,6 +28,7 @@ __all__ = [
     "MIN_BCRYPT_ROUNDS",
     "Arr",
     "Hash",
+    "Number",
     "build_redis_url",
     "hash_password",
     "hash_password_async",

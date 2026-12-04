@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from swiftpy.helpers.helper import (
     Arr,
+    Number,
     app,
     cache,
     config,
@@ -28,6 +29,7 @@ from swiftpy.helpers.helper import (
 
 __all__ = [
     "Arr",
+    "Number",
     "app",
     "cache",
     "config",
@@ -51,4 +53,3 @@ __all__ = [
     "websocket_manager",
     "ws_manager",
 ]
-

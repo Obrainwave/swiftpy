@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/arr.py config/ app/ routes/ database/ main.py tests/typing/
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/arr.py swiftpy/support/number.py config/ app/ routes/ database/ main.py tests/typing/
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -109,7 +109,7 @@ jobs:
           import pathlib
           import swiftpy
           import swiftpy.testing
-          from swiftpy import Application, Request, json_response
+          from swiftpy import Application, Number, Request, json_response
           from swiftpy.ai.client import AI, AIClient
           from swiftpy.ai.embeddings import EmbeddingsClient, generate_deterministic_embedding
 
@@ -146,6 +146,13 @@ jobs:
               fake.restore()
               vec = generate_deterministic_embedding("hello", dimensions=8)
               assert len(vec) == 8
+              assert Number.currency(1000, in_="EUR", locale="de") == "1.000,00 €"
+              assert Number.parse("10,123", locale="fr") == 10.123
+              assert Number.spell(102) == "one hundred and two"
+              assert Number.trim(12.0) == 12
+              with Number.with_locale("fr"):
+                  assert Number.format(1000.5) == "1 000,5"
+              assert Number.default_locale() == "en"
 
           asyncio.run(main())
           '
@@ -205,6 +212,7 @@ jobs:
             cat <<'EOF' > v041_typing_contract_smoke.py
           from __future__ import annotations
 
+          from decimal import Decimal
           from typing import Any, assert_type
 
           from swiftpy import (
@@ -222,6 +230,7 @@ jobs:
               MimeTypesRule,
               Model,
               ModelCollection,
+              Number,
               Pivot,
               Request,
               SometimesRule,
@@ -294,6 +303,27 @@ jobs:
               _q = assert_type(Arr.query({"name": "Taylor", "order": {"column": "id"}}), str)
               _ = (_d, _l, _keys, _vals, _flat, _clean, _mapped, _spread, _wrapped, _wrapped_opt, _rand)
               return _q
+
+
+          def check_number_v044_contracts() -> str:
+              _loc = assert_type(Number.default_locale(), str)
+              _cur = assert_type(Number.default_currency(), str)
+              _fmt = assert_type(Number.format(100000.123, max_precision=2, locale="de"), str)
+              _money = assert_type(Number.currency(1000, in_="EUR", locale="de", precision=0), str)
+              _abbr = assert_type(Number.abbreviate(1230000, precision=2), str)
+              _humans = assert_type(Number.for_humans(489939), str)
+              _size = assert_type(Number.file_size(1024, precision=2), str)
+              _ord = assert_type(Number.ordinal(21), str)
+              _parsed = assert_type(Number.parse("10,123", locale="fr"), float)
+              _parsed_int = assert_type(Number.parse_int("10,123", locale="fr"), int)
+              _spelled = assert_type(Number.spell(102), str)
+              _trim_i = assert_type(Number.trim(12), int)
+              _trim_f = assert_type(Number.trim(12.30), int | float)
+              _trim_d = assert_type(Number.trim(Decimal("12.30")), Decimal)
+              with Number.with_locale("fr"), Number.with_currency("EUR"):
+                  _scoped = assert_type(Number.currency(1000), str)
+              _ = (_loc, _cur, _fmt, _money, _abbr, _humans, _size, _ord, _parsed, _parsed_int, _trim_i, _trim_f, _trim_d, _scoped)
+              return _spelled
 
 
           def check_auth_contracts() -> AuthUser:

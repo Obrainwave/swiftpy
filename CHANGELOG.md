@@ -4,6 +4,19 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-04
+
+### Added
+- **Number Formatting & Parsing Support Helpers (`swiftpy/support/number.py`, `swiftpy/support/__init__.py`, `swiftpy/helpers/helper.py`, `swiftpy/helpers/__init__.py`, `swiftpy/__init__.py`):**
+  - Added the zero-dependency, stdlib-only `Number` utility facade exported from `swiftpy.support`, `swiftpy.helpers`, and lazily from top-level `swiftpy` (`_EXPORT_MAP` / `TYPE_CHECKING` / `__all__`).
+  - **Pure-Python CLDR/ISO-4217 Formatting & Currency:** Added `Number.format()` (locale grouping including Indian `3,2` and Swiss `'` separators, `precision`/`max_precision` controls, and isolated `Decimal` `ROUND_HALF_UP` rounding), `Number.currency(number, in_=..., locale=..., precision=...)` (ISO-4217 minor-unit defaults, prefix/suffix spacing, negative-zero normalization), and overloaded `Number.trim()` (`int -> int`, `float -> int | float`, `Decimal -> Decimal` without scientific-notation output).
+  - **Human Scaling, File Sizes, Ordinals, Parsing & Spelling:** Added `Number.abbreviate()` & `Number.for_humans()` (`K`/`thousand`..`Q`/`quadrillion` with rounding tier-promotion), `Number.file_size()` (1024-based `B`–`YB` with rounding tier-promotion), `Number.ordinal()` (`en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `sv`, `ja`/`zh`), strict `Number.parse()` & `Number.parse_int()` (supporting ASCII/NBSP/NNBSP/Swiss separators and Unicode minus while raising `ValueError` on malformed inputs and truncating `parse_int` via lossless `Decimal`), and English `Number.spell()` (with `after`/`until` thresholds and explicit `ValueError` on unsupported non-English locales).
+  - **Defaults & Async Request Scoping:** Added `Number.default_locale()`, `Number.use_locale()`, `Number.default_currency()`, and `Number.use_currency()` alongside `ContextVar`-backed `Number.with_locale()` and `Number.with_currency()` context managers for task-isolated per-request overrides without mutating OS `locale.setlocale()`.
+  - **Static Typing, Tests, CI & Documentation:** Added `tests/support/test_number.py` (including async task-isolation, cancellation cleanup, caller `decimal.getcontext` isolation, and DoS boundary suites), `tests/typing/test_v044_number_helpers_typing.py`, updated [Helpers & Support Utilities](documentations/2026-11-15-helpers-and-support-utilities.md), expanded CI Pyrefly & wheel-smoke `Number` contracts, and bumped `swiftpy-framework` to `0.4.4`.
+
+### Changed
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` dependency floor (`swiftpy/console/commands/new.py`), `tests/console/test_phase9_cli_remediation.py`, [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [Core Kernel & Config](documentations/2026-11-15-core-application-di-and-config.md), [Documentation Plan](docs/2026-11-14_documentation_plan.md), [README.md](README.md), and `uv.lock` to `0.4.4`.
+
 ## [0.4.3] - 2026-12-03
 
 ### Added

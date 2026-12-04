@@ -1,13 +1,13 @@
-# Helpers & Support Utilities (`Arr`, `isset`, `snake_case`, `pluralize`, `Hash`)
+# Helpers & Support Utilities (`Arr`, `Number`, `isset`, `snake_case`, `pluralize`, `Hash`)
 
 ## Introduction
 
-SwiftPY ships with a lightweight, zero-dependency standard-library utility suite for working with nested dictionaries, lists, ORM models, schemas, strings, and password hashes.
+SwiftPY ships with a lightweight, zero-dependency standard-library utility suite for working with nested dictionaries, lists, ORM models, schemas, locale-aware numbers/currencies, strings, and password hashes.
 
 All primary utilities are exported from `swiftpy.support`, `swiftpy.helpers`, and lazily from top-level `swiftpy`:
 
 ```python
-from swiftpy import Arr, Hash, isset, pluralize, snake_case
+from swiftpy import Arr, Hash, Number, isset, pluralize, snake_case
 ```
 
 > **Note:** SwiftPY's `Arr` facade uses Pythonic `snake_case` method names, treats Python `str` and `bytes` strictly as scalar values (never exploding strings into character lists), and isolates mutation to four explicit in-place mutators (`set`, `forget`, `pull`, `push`).
@@ -252,6 +252,110 @@ SwiftPY adapts Laravel's PHP `Arr` helpers to Python's explicit `dict` / `list` 
 
 ---
 
+## Number Formatting & Parsing Helpers (`Number`)
+
+`Number` provides pure-Python, standard-library-only locale formatting, ISO-4217 currency rendering, short-scale abbreviations, file sizes, localized parsing, ordinals, English spelling, and trailing-zero trimming—without calling OS `locale.setlocale()` or requiring third-party CLDR/ICU packages.
+
+### 1. Formatting, Currency & Trimming
+
+```python
+from decimal import Decimal
+from swiftpy import Number
+
+# Locale-aware number formatting (exact Decimal ROUND_HALF_UP rounding)
+Number.format(100000)                           # "100,000"
+Number.format(100000, precision=2)              # "100,000.00"
+Number.format(100000.123, max_precision=2)      # "100,000.12"
+Number.format(100000, locale="de")              # "100.000"
+
+# ISO-4217 currency formatting (`in_` replaces PHP keyword `in`)
+Number.currency(1000)                           # "$1,000.00"
+Number.currency(1000, in_="EUR")                # "€1,000.00"
+Number.currency(1000, in_="EUR", locale="de")   # "1.000,00 €"
+Number.currency(1000, in_="EUR", locale="de", precision=0)  # "1.000 €"
+Number.currency(1000, in_="JPY")                # "¥1,000"
+
+# Strip trailing decimal zeros (preserves Decimal fixed-point precision)
+Number.trim(12.0)                               # 12 (int)
+Number.trim(12.30)                              # 12.3 (float)
+Number.trim(Decimal("1200.00"))                 # Decimal("1200")
+```
+
+### 2. Abbreviations, Human Scales & File Sizes
+
+```python
+from swiftpy import Number
+
+# Short abbreviations & human-readable scale words (auto-promotes on rounding)
+Number.abbreviate(1000)                         # "1K"
+Number.abbreviate(489939)                       # "490K"
+Number.abbreviate(1230000, precision=2)         # "1.23M"
+
+Number.for_humans(1000)                         # "1 thousand"
+Number.for_humans(489939)                       # "490 thousand"
+Number.for_humans(1230000, precision=2)         # "1.23 million"
+
+# 1024-based binary byte sizes (B through YB)
+Number.file_size(1024)                          # "1 KB"
+Number.file_size(1024 * 1024)                   # "1 MB"
+Number.file_size(1024, precision=2)             # "1.00 KB"
+Number.file_size(1536, max_precision=2)         # "1.5 KB"
+```
+
+### 3. Localized Parsing, Ordinals & English Spelling
+
+```python
+from swiftpy import Number
+
+# Strict localized numeric parsing (raises ValueError on malformed input)
+Number.parse("10,123", locale="en")             # 10123.0
+Number.parse("10,123", locale="fr")             # 10.123
+Number.parse_int("10.123")                      # 10
+Number.parse_int("10,123", locale="fr")         # 10
+
+# Ordinals (English + localized rules such as de, fr, es, it, pt, nl, sv, ja)
+Number.ordinal(1)                               # "1st"
+Number.ordinal(2)                               # "2nd"
+Number.ordinal(21)                              # "21st"
+Number.ordinal(1, locale="fr")                  # "1er"
+
+# English cardinal spelling (`en*` locales) with optional thresholds
+Number.spell(102)                               # "one hundred and two"
+Number.spell(10, after=10)                      # "10"
+Number.spell(11, after=10)                      # "eleven"
+```
+
+### 4. Application Defaults & Async Request Scoping
+
+Use `Number.use_locale()` and `Number.use_currency()` once during application bootstrap (e.g. inside `ServiceProvider.boot()`), and use the `ContextVar`-backed `Number.with_locale()` / `Number.with_currency()` context managers for per-request overrides in concurrent ASGI handlers or middleware:
+
+```python
+from swiftpy import Number
+
+# Bootstrap defaults (process-wide)
+Number.use_locale("de")
+Number.use_currency("GBP")
+Number.default_locale()                         # "de"
+Number.default_currency()                       # "GBP"
+
+# Per-request task-isolated override (safe across concurrent async tasks)
+with Number.with_locale("fr"), Number.with_currency("EUR"):
+    formatted = Number.currency(1000)           # "1 000,00 €"
+# Reverts automatically to ("de", "GBP") on exit or exception
+```
+
+### `Number` Behavioral Contracts
+
+| Method | Exact Python Behavioral Contract |
+|---|---|
+| `format()` / `currency()` | Accepts strictly `int`, `float`, and `Decimal` (`bool`, `None`, `complex`, `str`, and custom `__int__`/`__float__` objects raise `TypeError`; `NaN`/`Infinity` raise `ValueError`). Uses isolated `decimal.localcontext(DefaultContext)` with `ROUND_HALF_UP` (never mutating or breaking under caller `decimal` settings/traps). Normalizes `-0` / `-0.00` to positive zero. Currency parameter is `in_` (avoiding Python's `in` keyword); emits standard ASCII space `" "` in space-grouped or space-separated outputs. |
+| `abbreviate()` / `for_humans()` / `file_size()` | Scales via exact `Decimal` division and rounds with `ROUND_HALF_UP`, promoting tiers automatically when rounding reaches the next unit boundary (`1499` → `"1K"`, `1500` → `"2K"`, `999_999` → `"1M"` / `"1 million"`, `1536` bytes → `"2 KB"` at `precision=0`, `1024**2 - 1` → `"1 MB"`). `file_size()` uses technical `"."` decimals (`B`–`YB`). |
+| `parse()` / `parse_int()` | Accepts ASCII digits with optional leading `+`/`-`/`\u2212` and locale separators (including standard ASCII space, NBSP `\u00a0`, NNBSP `\u202f`, and Swiss `'`/`\u2019`). Rejects accounting parentheses `(1,000)`, non-ASCII Unicode digits, currency symbols (`$1,000.00`, `1.000,00 €`), and malformed strings with `ValueError`, and raises `TypeError` on non-`str`. `parse_int()` truncates toward zero via lossless `Decimal` before `int()` conversion. |
+| `ordinal()` / `spell()` / `trim()` | `ordinal()` requires whole integers (`ValueError` on fractional floats/Decimals). `spell()` supports English (`en*`) up to `< 10^36` (`ValueError` on unsupported non-English locales). `trim()` returns `int` when `float.is_integer()`, preserves `float` otherwise, and strips trailing fractional zeros on `Decimal` without scientific-notation output (`Decimal("1200.00")` → `Decimal("1200")`). |
+| `use_locale()` / `with_locale()` | Resolution precedence: explicit argument > active `ContextVar` (`with_locale` / `with_currency`) > bootstrap default (`use_locale` / `use_currency`) > `"en"` / `"USD"`. Changing locale leaves currency unchanged and vice versa; `ContextVar` overrides isolate safely across both concurrent `asyncio` tasks and worker threads, and `Number` never calls OS `locale.setlocale()`. Locale tags must be BCP-47/underscore identifiers without POSIX encoding suffixes (e.g. pass `"de_DE"`, not `"de_DE.UTF-8"`). |
+
+---
+
 ## Additional Support Helpers
 
 - **`isset(data, *keys)`** ([Application & Config Guide](2026-11-15-core-application-di-and-config.md#helper-functions-isset-env-config-)): Checks whether every key/dot-path exists and is not `None` across dicts, sequences, sets, `Request`, `FormData`, `FormRequest`, `ValidatedData`, `Config`, `Model`, `BaseSchema`, and dataclasses.
@@ -267,6 +371,7 @@ SwiftPY adapts Laravel's PHP `Arr` helpers to Python's explicit `dict` / `list` 
 3. **Private-Attribute & Lazy-Load Protection:** When `Arr.pluck()` or `Arr.select()` inspects `Model`, `BaseSchema`, or Python object instances, `_`-prefixed and dunder attributes raise `ValueError`, and unloaded ORM relationships return `None` / omitted without triggering `LazyLoadingDisabledError`.
 4. **Cycle & Memory Guards:** `Arr.flatten()` and `Arr.query()` detect circular container references and raise `ValueError`. `Arr.take()` uses `itertools.islice` and bounded `collections.deque` so lazy iterators do not allocate unbounded memory.
 5. **Non-Cryptographic Randomness:** `Arr.random()` and `Arr.shuffle()` use Python's `random` PRNG (and an isolated `random.Random(seed)` when `seed` is provided so concurrent ASGI tasks never share seed state). Use Python's `secrets` module for tokens, keys, or security-sensitive randomness.
+6. **Concurrency-Safe Number Localization & Strict Bounds:** Never call `Number.use_locale()` or `Number.use_currency()` per request on concurrent ASGI workers; use `with Number.with_locale(...):` / `with Number.with_currency(...):` instead. `Number` rejects `bool`, `NaN`, and `Infinity`/`-Infinity` across all numeric inputs and caps precision (`<= 100`), exponents (`abs(exp) <= 1000`), raw locale tag length (`<= 64`), raw currency code length (`<= 16`), and raw parsed string length (`<= 1000`).
 
 ---
 
