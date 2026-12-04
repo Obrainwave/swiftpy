@@ -1,13 +1,32 @@
-# Helpers & Support Utilities (`Arr`, `Number`, `isset`, `snake_case`, `pluralize`, `Hash`)
+# Helpers & Support Utilities (`Arr`, `Number`, Path/URL, Flow, Value, Date & Crypt Helpers)
 
 ## Introduction
 
-SwiftPY ships with a lightweight, zero-dependency standard-library utility suite for working with nested dictionaries, lists, ORM models, schemas, locale-aware numbers/currencies, strings, and password hashes.
+SwiftPY ships with a lightweight utility suite covering nested dictionaries/lists (`Arr`), locale-aware numbers/currencies (`Number`), filesystem paths, URL/redirect generation, flow control (`abort_if`, `throw_if`, `retry`, `@once`), value/date/request helpers (`blank`, `filled`, `literal`, `tap`, `atap`, `now`, `today`, `request`, `app`), debugging (`dump`, `dd`), encryption (`encrypt`, `decrypt`), strings, and password hashes.
 
 All primary utilities are exported from `swiftpy.support`, `swiftpy.helpers`, and lazily from top-level `swiftpy`:
 
 ```python
-from swiftpy import Arr, Hash, Number, isset, pluralize, snake_case
+from swiftpy import (
+    Arr,
+    Hash,
+    Number,
+    action,
+    app_path,
+    asset,
+    base_path,
+    blank,
+    encrypt,
+    filled,
+    isset,
+    now,
+    once,
+    pluralize,
+    redirect,
+    retry,
+    snake_case,
+    tap,
+)
 ```
 
 > **Note:** SwiftPY's `Arr` facade uses Pythonic `snake_case` method names, treats Python `str` and `bytes` strictly as scalar values (never exploding strings into character lists), and isolates mutation to four explicit in-place mutators (`set`, `forget`, `pull`, `push`).
@@ -356,9 +375,181 @@ with Number.with_locale("fr"), Number.with_currency("EUR"):
 
 ---
 
+## Path, URL & Redirect Helpers
+
+### 1. Project Path Helpers (`base_path`, `app_path`, `config_path`, `database_path`, `storage_path`)
+
+Each path helper resolves relative to the active `Application.project_root` (when configured) or falls back to `Path.cwd()`, returning a `pathlib.Path` without performing disk I/O and validating child paths against traversal (`../`, `%2e%2e/`, null bytes, Windows drive prefixes) via `PathNormalizer` (lexical normalization only; use `PathNormalizer.resolve_safe_path()` before opening user-influenced paths that may traverse symlinks on disk):
+
+```python
+from swiftpy import app_path, base_path, config_path, database_path, storage_path
+
+root = base_path()
+env_file = base_path(".env")
+controller = app_path("http/controllers/user_controller.py")
+app_cfg = config_path("app.py")
+seeder = database_path("seeders/database_seeder.py")
+log_file = storage_path("logs/swiftpy.log")
+```
+
+### 2. Asset, Secure URL, Reverse Action & Redirect Helpers
+
+Configure `APP_URL` (`app.url`) and optional `ASSET_URL` (`app.asset_url`) in `.env` / `config/app.py`. SwiftPY builds absolute URLs from `app.asset_url` (assets only), `app.url`, or the ASGI server address—**never** from untrusted client `Host` headers:
+
+```python
+from app.http.controllers.user_controller import UserController
+from swiftpy import action, asset, redirect, secure_asset, secure_url, to_action
+
+# Static asset URLs (honors ASSET_URL when set)
+logo_url = asset("img/photo.jpg")
+cdn_css = secure_asset("css/app.css")
+
+# Explicit HTTPS URLs with extra path segments
+profile_url = secure_url("user/profile", [1])
+
+# Reverse route lookup by handler or (Controller, method_name)
+users_url = action(UserController.index)
+user_url = action((UserController, "show"), {"user_id": 1})
+
+# HTTP redirect responses (allowed statuses: 301, 302, 303, 307, 308)
+home_resp = redirect("/home")
+action_resp = to_action(
+    (UserController, "show"),
+    {"user_id": 1},
+    status=302,
+    headers={"X-Framework": "SwiftPY"},
+)
+```
+
+> **Security note:** Never pass unvalidated user input directly to `redirect()`. Validate redirect destinations against an explicit allowlist before redirecting.
+
+---
+
+## Flow Control, Retries & Task-Scoped Memoization
+
+### 1. Conditional Aborts & Exceptions (`abort_if`, `abort_unless`, `throw_if`, `throw_unless`)
+
+```python
+from swiftpy import abort_if, abort_unless, throw_if, throw_unless
+from swiftpy.core.exceptions import ForbiddenError
+
+abort_if(account_locked, 403, "Account locked")
+abort_unless(is_admin, 403, "Admins only", headers={"X-Policy": "rbac"})
+
+# Raise an Exception class (with args), Exception instance, or RuntimeError message;
+# otherwise returns the evaluated condition value unchanged.
+throw_if(balance < 0, ValueError, "Balance cannot be negative")
+current_user = throw_unless(maybe_user, ForbiddenError, "Not allowed")
+```
+
+### 2. Non-Blocking Retries (`retry`)
+
+`retry()` is `async` and uses `asyncio.sleep()` with durations in **seconds** (`float`). An integer `times` specifies the maximum **total** number of attempts (not extra retries). It accepts sync or async callbacks (with 0 args or 1 `attempt` arg), fixed delays, sleep schedules (`[0.1, 0.2]`), synchronous callable backoff `(attempt, exc) -> float`, and an optional synchronous `when(exc)` predicate:
+
+```python
+from swiftpy import retry
+
+data = await retry(
+    5,
+    lambda attempt: fetch_remote_item(attempt),
+    sleep=0.1,
+    when=lambda exc: isinstance(exc, TimeoutError),
+)
+
+# Or supply an explicit per-retry sleep schedule in seconds:
+result = await retry([0.1, 0.2], sync_or_async_operation)
+```
+
+### 3. Per-Request / Per-Task Memoization (`@once`)
+
+Decorate synchronous zero-argument functions, `self`-only methods, or `@classmethod` (`cls`-only) methods with `@once` to memoize their result inside SwiftPY's `Context` (isolated per async task, backed by weak references for weak-referenceable instances, bounded to 10,000 entries, and cleared automatically at the end of every HTTP request; exceptions are not cached). Inside long-lived WebSocket message loops or CLI scripts, call `Context.clear()` explicitly when starting a new logical unit of work:
+
+```python
+import secrets
+from swiftpy import once
+
+@once
+def request_nonce() -> str:
+    return secrets.token_hex(8)
+
+class NumberService:
+    @once
+    def all(self) -> list[int]:
+        return [1, 2, 3]
+```
+
+---
+
+## Value, Object, Date & Request Helpers
+
+```python
+from swiftpy import atap, blank, filled, literal, now, request, tap, today
+
+# Blank / filled checks (0, 0.0, False are NOT blank; None, whitespace, empty containers ARE blank)
+blank("")          # True
+blank("   ")       # True
+blank(0)           # False
+blank(False)       # False
+filled("SwiftPY")  # True
+
+# Dynamic attribute namespace (compatible with isset())
+obj = literal(name="Joe", languages=["Python", "SQL"])
+obj.name           # "Joe"
+
+# Fluent side-effect chaining (use atap() for async callbacks / ORM save/update;
+# prefer the callback form tap(obj, lambda o: ...) when strict static checking of
+# method names and arguments is required, as the dynamic proxy accepts any attribute)
+updated = tap(profile, lambda p: p.mark_seen())
+chained = tap(items).append("next")
+saved_user = await atap(user).save()
+
+# Timezone-aware datetimes: now() and start-of-day today() (resolves explicit tz -> app.timezone -> UTC; never OS local tz)
+current = now()
+midnight = today("America/New_York")
+
+# Active request & container shortcuts inside request handling
+# (JSON and form-urlencoded bodies preload automatically; call await request().input() for multipart/chunked bodies)
+req = request()
+page = request("page", "1")
+```
+
+---
+
+## Debugging & Encryption Helpers
+
+### 1. Bounded Debug Output (`dump`, `dd`)
+
+`dump(*values)` formats values via a character-bounded `pprint.PrettyPrinter(..., depth=8, sort_dicts=False)` stream to `sys.stderr` (truncating at 64 KiB without allocating unbounded intermediate strings, redacting `Config` objects and ORM `__hidden__` fields, and silenced when `app.env` is `"production"`/`"prod"`/`"staging"` with `app.debug` false). `dd(*values)` dumps and raises `DumpAndDie(HttpException)` (`500`), halting the handler without killing the ASGI worker process or putting dumped data in HTTP responses:
+
+```python
+from swiftpy import dd, dump
+
+dump(payload, headers)
+dd(payload)  # dumps to stderr, then raises DumpAndDie
+```
+
+### 2. Authenticated Encryption (`encrypt`, `decrypt`)
+
+`encrypt()` and `decrypt()` provide AES-256-GCM authenticated encryption using a 32-byte key derived from `APP_KEY` via HKDF-SHA256, JSON serialization by default (never `pickle`), unique random 96-bit nonces, and seamless rotation across `app.previous_keys` (`APP_PREVIOUS_KEYS`):
+
+```python
+from swiftpy import DecryptException, decrypt, encrypt
+
+token = encrypt({"user_id": 42, "scope": "export"})
+payload = decrypt(token)
+
+# Raw unserialized string mode
+raw_token = encrypt("secret-text", serialize=False)
+raw_text = decrypt(raw_token, serialize=False)
+```
+
+Invalid, tampered, truncated, cross-mode (`serialize=False` decrypted with `serialize=True` or vice versa), or wrong-key tokens raise `DecryptException` with a constant generic error message.
+
+---
+
 ## Additional Support Helpers
 
-- **`isset(data, *keys)`** ([Application & Config Guide](2026-11-15-core-application-di-and-config.md#helper-functions-isset-env-config-)): Checks whether every key/dot-path exists and is not `None` across dicts, sequences, sets, `Request`, `FormData`, `FormRequest`, `ValidatedData`, `Config`, `Model`, `BaseSchema`, and dataclasses.
+- **`isset(data, *keys)`** ([Application & Config Guide](2026-11-15-core-application-di-and-config.md#helper-functions-isset-env-config-)): Checks whether every key/dot-path exists and is not `None` across dicts, sequences, sets, `Request`, `FormData`, `FormRequest`, `ValidatedData`, `Config`, `Model`, `BaseSchema`, `SimpleNamespace`, and dataclasses.
 - **`snake_case(name)` / `pluralize(word)`**: Zero-dependency acronym-aware string inflection used by ORM table naming and CLI scaffolding (`APIKey` -> `api_key` -> `api_keys`).
 - **`Hash` & Async Password Helpers** ([Authentication & Security Guide](2026-11-15-authentication-and-security.md)): `Hash.make()`, `Hash.check()`, `await Hash.make_async()`, `await Hash.check_async()`, and `Hash.needs_rehash()`.
 
@@ -367,11 +558,12 @@ with Number.with_locale("fr"), Number.with_currency("EUR"):
 ## Important Defaults & Production Safeguards
 
 1. **Mutation vs. Copy-on-Write:** Only `Arr.set()`, `Arr.forget()`, `Arr.pull()`, and `Arr.push()` mutate inputs in place. All other `Arr` helpers return new containers (`Arr.except_()` uses copy-on-write path cloning so caller nested dicts/lists remain untouched).
-2. **Synchronous Callbacks Only:** All callback-taking `Arr` methods reject `async def` coroutine functions with `TypeError` rather than evaluating unawaited coroutine objects as truthy.
+2. **Synchronous Callbacks Only:** All callback-taking `Arr` methods, `@once`, `tap()`, and `retry()`'s `when`/`sleep` callbacks reject `async def` coroutine functions / awaitables with `TypeError` rather than evaluating unawaited coroutine objects as truthy; use `atap()` for async callbacks or async ORM methods.
 3. **Private-Attribute & Lazy-Load Protection:** When `Arr.pluck()` or `Arr.select()` inspects `Model`, `BaseSchema`, or Python object instances, `_`-prefixed and dunder attributes raise `ValueError`, and unloaded ORM relationships return `None` / omitted without triggering `LazyLoadingDisabledError`.
-4. **Cycle & Memory Guards:** `Arr.flatten()` and `Arr.query()` detect circular container references and raise `ValueError`. `Arr.take()` uses `itertools.islice` and bounded `collections.deque` so lazy iterators do not allocate unbounded memory.
-5. **Non-Cryptographic Randomness:** `Arr.random()` and `Arr.shuffle()` use Python's `random` PRNG (and an isolated `random.Random(seed)` when `seed` is provided so concurrent ASGI tasks never share seed state). Use Python's `secrets` module for tokens, keys, or security-sensitive randomness.
+4. **Cycle & Memory Guards:** `Arr.flatten()` and `Arr.query()` detect circular container references and raise `ValueError`. `Arr.take()` uses `itertools.islice` and bounded `collections.deque` so lazy iterators do not allocate unbounded memory. `dump()` caps depth (`8`) and output (`64 KiB`), and `encrypt()`/`decrypt()` cap payload size (`1 MiB`).
+5. **Non-Cryptographic Randomness:** `Arr.random()` and `Arr.shuffle()` use Python's `random` PRNG (and an isolated `random.Random(seed)` when `seed` is provided so concurrent ASGI tasks never share seed state). Use `encrypt()`/`decrypt()` for authenticated secrets and Python's `secrets` module for random tokens.
 6. **Concurrency-Safe Number Localization & Strict Bounds:** Never call `Number.use_locale()` or `Number.use_currency()` per request on concurrent ASGI workers; use `with Number.with_locale(...):` / `with Number.with_currency(...):` instead. `Number` rejects `bool`, `NaN`, and `Infinity`/`-Infinity` across all numeric inputs and caps precision (`<= 100`), exponents (`abs(exp) <= 1000`), raw locale tag length (`<= 64`), raw currency code length (`<= 16`), and raw parsed string length (`<= 1000`).
+7. **Origin Trust & Open Redirects:** `asset()`, `secure_asset()`, `secure_url()`, and `action()` never read client-controlled `Host` headers; set `APP_URL` (and `ASSET_URL` if serving from a CDN) in `.env`, and always allowlist user-supplied redirect destinations before calling `redirect()`.
 
 ---
 

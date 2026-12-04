@@ -4,6 +4,22 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-04
+
+### Added
+- **Path, URL, Redirect & Action Helpers (`swiftpy/helpers/paths.py`, `swiftpy/helpers/urls.py`, `swiftpy/helpers/helper.py`, `swiftpy/helpers/__init__.py`, `swiftpy/__init__.py`):**
+  - **Application Path Helpers:** Added `base_path()`, `app_path()`, `config_path()`, `database_path()`, and `storage_path()` returning `pathlib.Path` relative to `Application.project_root` (or `Path.cwd()` fallback) without disk I/O and guarded against traversal via `PathNormalizer.normalize()`.
+  - **URL, Reverse Action & Redirect Helpers:** Added `asset()`, `secure_asset()`, `secure_url()`, `action()`, `redirect()`, `to_action()`, and `UrlGenerationError`, honoring `app.asset_url` (`ASSET_URL`), `app.url` (`APP_URL`), and ASGI `scope["server"]` while ignoring untrusted `Host` headers, enforcing safe HTTP redirect statuses (`301`, `302`, `303`, `307`, `308`) and header/scheme validation, and supporting handler/decorator/controller reverse routing via `find_route_for_handler()`.
+- **Flow Control, Value, Date, Request, Debug & Encryption Helpers (`swiftpy/http/exceptions.py`, `swiftpy/core/exceptions.py`, `swiftpy/support/flow.py`, `swiftpy/support/values.py`, `swiftpy/support/dates.py`, `swiftpy/support/debug.py`, `swiftpy/support/crypt.py`, `swiftpy/support/__init__.py`):**
+  - **Flow Control:** Added `abort_if()` and `abort_unless()` (next to `abort()`), `throw_if()` and `throw_unless()`, async non-blocking `retry()` (seconds-based with fixed delays, schedules, dynamic callbacks, and `when` predicates), and task-isolated `@once` decorator backed by SwiftPY's `Context`.
+  - **Values, Dates, Request & Container:** Added `blank()`, `filled()`, `literal()`, `tap()` / async `atap()` (including `.method()` chaining proxies), timezone-aware `now()` and midnight `today()` (`app.timezone` / `APP_TIMEZONE` -> `UTC` via `resolve_timezone()`), `request()` / `request(key, default)`, and additive `app(TargetType)` container resolution overload.
+  - **Debug & Authenticated Encryption:** Added bounded `dump()` / `dd()` (`DumpAndDie(HttpException)` silenced in production with `debug=False`, never leaking dumped values into HTTP responses) and `encrypt()` / `decrypt()` (`DecryptException`) using AES-256-GCM with HKDF-SHA256 keys derived from `APP_KEY`, JSON serialization, 1 MiB payload caps, and `app.previous_keys` (`APP_PREVIOUS_KEYS`) rotation.
+- **Static Typing, Tests, CI & Documentation:** Added `tests/core/test_path_helpers.py`, `tests/http/test_url_helpers.py`, `tests/http/test_abort_helpers.py`, `tests/support/test_values.py`, `tests/support/test_flow.py`, `tests/support/test_dates.py`, `tests/support/test_debug.py`, `tests/support/test_crypt.py`, `tests/typing/test_v045_helpers_typing.py`, expanded `tests/core/test_helpers.py`, updated `.github/workflows/ci.yml` Pyrefly paths and wheel-smoke contracts, and updated developer guides (`documentations/`).
+
+### Changed
+- Added optional `app.asset_url` (`ASSET_URL`) and `app.timezone` (`APP_TIMEZONE`) keys to `config/app.py`, `.env.example`, and the `swiftpy new` scaffold (`swiftpy/console/commands/new.py`).
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` dependency floor (`swiftpy/console/commands/new.py`), `tests/console/test_phase9_cli_remediation.py`, [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [Documentation Plan](docs/2026-11-14_documentation_plan.md), [README.md](README.md), and `uv.lock` to `0.4.5`.
+
 ## [0.4.4] - 2026-12-04
 
 ### Added

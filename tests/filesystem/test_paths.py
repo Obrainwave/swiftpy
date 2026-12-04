@@ -14,6 +14,7 @@ def test_normalize_valid_paths() -> None:
     assert PathNormalizer.normalize("/avatars/user.png/") == "avatars/user.png"
     assert PathNormalizer.normalize("photos\\2026\\vacation.jpg") == "photos/2026/vacation.jpg"
     assert PathNormalizer.normalize("./docs/./file.txt") == "docs/file.txt"
+    assert PathNormalizer.normalize("reports/2025..2026.csv") == "reports/2025..2026.csv"
     assert PathNormalizer.normalize("") == ""
 
 

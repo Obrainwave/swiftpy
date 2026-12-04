@@ -215,7 +215,7 @@ Because `uvicorn --workers N` (`swiftpy start --workers 4`) starts N independent
 
 1. **Web API container(s):** `swiftpy start main:app --host 0.0.0.0 --port 8000 --workers 4`
 2. **Scheduler container (1+ replicas sharing Redis DB `1`):** `swiftpy schedule:work --app main:app` (or external cron calling `swiftpy schedule:run --app main:app` once per minute)
-3. **Queue Worker container(s):** `swiftpy queue:work --app main:app --queue default,emails --concurrency 4`
+3. **Queue Worker container(s):** `swiftpy queue:work --app main:app --queue default,emails --concurrency 4` (see [Running Queue Workers with Docker & Docker Compose](2026-11-15-cache-events-and-queues.md#running-queue-workers-with-docker--docker-compose) for the full `docker-compose.yml` worker service configuration and graceful shutdown settings)
 
 For single-process apps or tests where you want an embedded scheduler loop inside ASGI lifespan, set `SCHEDULE_AUTO_START=true`.
 

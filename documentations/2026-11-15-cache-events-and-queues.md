@@ -298,6 +298,93 @@ swiftpy queue:flush --queue emails --app main:app
 
 When `QueueWorker` executes tasks submitted by the [Task Scheduler](2026-11-22-task-scheduling.md), it automatically records `running`, `completed`, and `failed` occurrence transitions in Redis, retains `.without_overlapping()` locks across intermediate backoff retries, and releases locks via compare-and-delete Lua upon `ack()` or final DLQ exhaustion.
 
+#### Running Queue Workers with Docker & Docker Compose
+
+A scaffolded SwiftPY project (`swiftpy new`) creates a `Dockerfile` and `docker-compose.yml` containing `app`, `postgres`, and `redis`. To process background jobs in Docker, add a dedicated `worker` service to `docker-compose.yml` reusing the same image (`build: .`) and overriding `command` with `swiftpy queue:work`:
+
+```yaml
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    environment:
+      DB_HOST: postgres
+      REDIS_HOST: redis
+    volumes:
+      - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command:
+      [
+        "swiftpy",
+        "queue:work",
+        "--app",
+        "main:app",
+        "--queue",
+        "default,emails",
+        "--concurrency",
+        "4",
+        "--timeout",
+        "60",
+      ]
+    env_file:
+      - .env
+    environment:
+      DB_HOST: postgres
+      REDIS_HOST: redis
+    volumes:
+      - .:/app
+    stop_grace_period: 65s
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+```
+
+> **Production builds:** Remove the `volumes: - .:/app` bind mount from both `app` and `worker` when running baked production images.
+
+Common Docker Compose workflows for background jobs:
+
+```bash
+# Build and start API, worker, PostgreSQL, and Redis
+docker compose up -d --build
+
+# Follow worker logs
+docker compose logs -f worker
+
+# Scale to multiple worker containers
+docker compose up -d --scale worker=3
+
+# Generate a new Job class under app/jobs/
+docker compose exec app swiftpy make:job SendReceiptJob
+
+# Drain a queue once and exit (useful for CI or one-off batch runs)
+docker compose run --rm worker swiftpy queue:work --app main:app --queue default --stop-when-empty
+
+# Inspect, retry, or flush Dead Letter Queue (DLQ) jobs
+docker compose exec worker swiftpy queue:failed --queue emails --limit 50 --app main:app
+docker compose exec worker swiftpy queue:retry all --queue emails --app main:app
+docker compose exec worker swiftpy queue:flush --queue emails --app main:app
+```
+
+Key Docker worker requirements:
+
+- **Share the exact same `APP_KEY` across `app` and `worker`:** Both containers load `.env` so HMAC-SHA256 job signatures created by `app` verify cleanly in `worker`.
+- **Use exec-form `command: [...]` and `stop_grace_period`:** `QueueWorker` traps `SIGTERM` and `SIGINT` to finish active in-flight tasks before shutting down. Exec-form `command` delivers `SIGTERM` directly to `swiftpy`, and setting `stop_grace_period` slightly above `--timeout` (for example, `65s` when `--timeout 60`) prevents Docker from force-killing running jobs after its default 10-second grace window.
+- **Keep container networking and queue DB aligned:** Setting `DB_HOST: postgres` and `REDIS_HOST: redis` ensures the worker connects to the Compose services, while `.env` keeps `REDIS_QUEUE_DB` (default `1`) and `QUEUE_PREFIX` (`swiftpy_queue:`) identical across containers.
+- **Combining with scheduled jobs:** If you also use `Schedule`, add a third `scheduler` service running `["swiftpy", "schedule:work", "--app", "main:app"]` while keeping `SCHEDULE_AUTO_START=false` on web containers (see [Task Scheduling & Cron Engine](2026-11-22-task-scheduling.md#recommended-multi-container--multi-worker-production-topology)).
+
 ---
 
 ## Important Defaults & Production Safeguards

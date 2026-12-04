@@ -36,8 +36,10 @@ class PathNormalizer:
         if "\x00" in decoded or "\x00" in double_decoded:
             raise PathTraversalError("Null byte detected in storage path.")
 
-        if ".." in decoded or ".." in double_decoded:
-            raise PathTraversalError(f"Encoded path traversal sequence detected in '{path}'.")
+        for candidate in (path, decoded, double_decoded):
+            candidate_parts = candidate.replace("\\", "/").split("/")
+            if any(seg == ".." for seg in candidate_parts):
+                raise PathTraversalError(f"Encoded path traversal sequence detected in '{path}'.")
 
         if (cls._SUSPICIOUS_ENCODED.search(path) or cls._SUSPICIOUS_ENCODED.search(decoded)) and (
             "/" in decoded or "\\" in decoded or "/" in double_decoded or "\\" in double_decoded

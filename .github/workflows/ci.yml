@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/arr.py swiftpy/support/number.py config/ app/ routes/ database/ main.py tests/typing/
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/filesystem/paths.py config/ app/ routes/ database/ main.py tests/typing/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -109,7 +109,36 @@ jobs:
           import pathlib
           import swiftpy
           import swiftpy.testing
-          from swiftpy import Application, Number, Request, json_response
+          from swiftpy import (
+              Application,
+              Number,
+              Request,
+              abort_if,
+              abort_unless,
+              app_path,
+              asset,
+              base_path,
+              blank,
+              config_path,
+              database_path,
+              decrypt,
+              encrypt,
+              filled,
+              json_response,
+              literal,
+              now,
+              once,
+              redirect,
+              resolve,
+              retry,
+              secure_asset,
+              secure_url,
+              storage_path,
+              tap,
+              throw_if,
+              throw_unless,
+              today,
+          )
           from swiftpy.ai.client import AI, AIClient
           from swiftpy.ai.embeddings import EmbeddingsClient, generate_deterministic_embedding
 
@@ -153,6 +182,32 @@ jobs:
               with Number.with_locale("fr"):
                   assert Number.format(1000.5) == "1 000,5"
               assert Number.default_locale() == "en"
+              assert base_path().name != ""
+              assert app_path("x").parent.name == "app"
+              assert config_path("app.py").name == "app.py"
+              assert database_path("x").parent.name == "database"
+              assert storage_path("x").parent.name == "storage"
+              assert asset("img/a.png") == "http://localhost:8000/img/a.png"
+              assert secure_asset("img/a.png") == "https://localhost:8000/img/a.png"
+              assert secure_url("u", [1]) == "https://localhost:8000/u/1"
+              assert redirect("/ok").headers["Location"] == "/ok"
+              abort_if(False, 400)
+              abort_unless(True, 400)
+              assert throw_if(False, ValueError) is False
+              assert throw_unless(True, ValueError) is True
+              assert blank("") is True and filled("ok") is True
+              assert literal(a=1).a == 1
+              assert tap([1]).append(2) == [1, 2]
+              assert now().tzinfo is not None and today().hour == 0
+              assert await retry(2, lambda: "ok") == "ok"
+
+              @once
+              def _smoke_once() -> int:
+                  return 7
+
+              assert _smoke_once() == 7
+              app.config.set("app.key", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+              assert decrypt(encrypt({"v": 45})) == {"v": 45}
 
           asyncio.run(main())
           '
@@ -213,6 +268,9 @@ jobs:
           from __future__ import annotations
 
           from decimal import Decimal
+          from datetime import datetime
+          from pathlib import Path
+          from types import SimpleNamespace
           from typing import Any, assert_type
 
           from swiftpy import (
@@ -221,6 +279,9 @@ jobs:
               AuthProxy,
               AuthUser,
               BaseSchema,
+              Container,
+              DecryptException,
+              DumpAndDie,
               ExtensionsRule,
               FileRule,
               FormRequest,
@@ -233,16 +294,47 @@ jobs:
               Number,
               Pivot,
               Request,
+              Response,
               SometimesRule,
               UniqueRule,
               UploadedFile,
+              UrlGenerationError,
               ValidatedData,
+              abort_if,
+              abort_unless,
+              action,
+              app as app_helper,
+              app_path,
+              asset,
+              atap,
+              base_path,
+              blank,
+              config_path,
+              database_path,
+              decrypt,
+              dump,
+              encrypt,
               extensions,
               file,
+              filled,
               image,
+              literal,
               mimes,
               mimetypes,
+              now,
+              once,
+              redirect,
+              resolve,
+              retry,
+              secure_asset,
+              secure_url,
               sometimes,
+              storage_path,
+              tap,
+              throw_if,
+              throw_unless,
+              to_action,
+              today,
               unique,
           )
           from swiftpy.auth import auth
@@ -324,6 +416,47 @@ jobs:
                   _scoped = assert_type(Number.currency(1000), str)
               _ = (_loc, _cur, _fmt, _money, _abbr, _humans, _size, _ord, _parsed, _parsed_int, _trim_i, _trim_f, _trim_d, _scoped)
               return _spelled
+
+
+          async def check_helpers_v045_contracts() -> str:
+              _p0 = assert_type(base_path(), Path)
+              _p1 = assert_type(app_path("http"), Path)
+              _p2 = assert_type(config_path("app.py"), Path)
+              _p3 = assert_type(database_path("seeders"), Path)
+              _p4 = assert_type(storage_path("logs"), Path)
+              _u1 = assert_type(asset("img/a.png"), str)
+              _u2 = assert_type(secure_asset("img/a.png"), str)
+              _u3 = assert_type(secure_url("u", [1]), str)
+              _r1 = assert_type(redirect("/home"), Response)
+              abort_if(False, 400)
+              abort_unless(True, 400)
+              _b = assert_type(blank(""), bool)
+              _f = assert_type(filled("x"), bool)
+              _lit = assert_type(literal(a=1), SimpleNamespace)
+              _n = assert_type(now(), datetime)
+              _t = assert_type(today(), datetime)
+              _th = assert_type(throw_if(False, ValueError), bool)
+              _tu = assert_type(throw_unless("ok", RuntimeError), str)
+              _maybe_str: str | None = "ok"
+              _tu_opt = assert_type(throw_unless(_maybe_str, RuntimeError), str)
+              _ret = assert_type(await retry(2, lambda: "ok"), str)
+              _ctr = assert_type(app_helper(), Container)
+              _svc = assert_type(app_helper(DocVersionService), DocVersionService)
+              _res_svc = assert_type(resolve(DocVersionService), DocVersionService)
+              _tp = assert_type(tap([1]).append(2), list[int])
+              _atp = assert_type(await atap(_svc, lambda s: s), DocVersionService)
+
+              @once
+              def _smoke_once() -> str:
+                  return "once"
+
+              _oc = assert_type(_smoke_once(), str)
+              dump({"smoke": True})
+              _enc = assert_type(encrypt({"smoke": True}), str)
+              _dec = assert_type(decrypt(_enc), Any)
+              _dec_raw = assert_type(decrypt(_enc, serialize=False), str) if False else ""
+              _ = (_p0, _p1, _p2, _p3, _p4, _u1, _u2, _u3, _r1, _b, _f, _lit, _n, _t, _th, _tu, _tu_opt, _ret, _ctr, _svc, _res_svc, _tp, _atp, _oc, _dec, _dec_raw, DecryptException, DumpAndDie, UrlGenerationError, action, to_action)
+              return _enc
 
 
           def check_auth_contracts() -> AuthUser:

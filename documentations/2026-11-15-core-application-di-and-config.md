@@ -143,11 +143,12 @@ async def billing_status(request: Request, cfg: Config) -> Response:
     )
 ```
 
-Useful `Config` operations:
+Useful `Config` operations and built-in `config/app.py` keys:
 
 - `config("billing.stripe.timeout", 15.0)` — read a nested key with a fallback default.
 - `cfg.has("billing.stripe.secret_key")` or `"billing.stripe.secret_key" in cfg` — check whether a key exists (even if its value is `None`).
 - `cfg.set("billing.currency", "gbp")` — update a key at runtime.
+- `app.url` (`APP_URL`), `app.asset_url` (`ASSET_URL`), and `app.timezone` (`APP_TIMEZONE`, default `"UTC"`) configure URL/asset generation and `now()`/`today()`.
 
 ### Overriding Config with Environment Variables
 
@@ -417,18 +418,25 @@ async def run_batch_job() -> None:
 
 ---
 
-## Helper Functions (`isset`, `env`, `config`, ...)
+## Helper Functions (`app`, `request`, `isset`, `env`, `config`, ...)
 
-SwiftPY exports convenience helpers from `swiftpy.helpers`, `swiftpy.support`, and the top-level `swiftpy` package (see the dedicated [Helpers & Support Utilities (`Arr`, `Number`, `isset`, `snake_case`, `pluralize`, `Hash`)](2026-11-15-helpers-and-support-utilities.md) guide for full `Arr` dot-notation/collection helpers and `Number` locale-aware formatting/parsing coverage):
+SwiftPY exports convenience helpers from `swiftpy.helpers`, `swiftpy.support`, and the top-level `swiftpy` package (see the dedicated [Helpers & Support Utilities](2026-11-15-helpers-and-support-utilities.md) guide for `Arr`, `Number`, path/URL, flow-control, value/date, debug, and encryption helpers):
 
 ```python
-from swiftpy import isset
+from swiftpy import app, isset
+from swiftpy.helpers import request
+
+# Container shortcut: app() returns the active Container; app(Service) resolves a binding
+svc = app(OrderService)
+
+# Request shortcut inside active HTTP handling: request() or request("key", default)
+page = request("page", "1")
 
 if isset(payload, "user.profile.email"):
     ...
 
 # Require multiple keys/paths at once (missing or None -> False; 0 / False / "" / [] -> True)
-if isset(request, "title", "category_id"):
+if isset(request(), "title", "category_id"):
     ...
 ```
 

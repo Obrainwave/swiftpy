@@ -980,8 +980,7 @@ class Application:
                         call_kwargs[spec.name] = params[spec.name]
 
                 if (
-                    has_request_param
-                    and self.auto_load_request_input
+                    self.auto_load_request_input
                     and not request._input_loaded
                     and (
                         body_preloaded_data is not None

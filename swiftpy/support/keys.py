@@ -9,7 +9,6 @@ derives identical key material and enforces minimum entropy.
 from __future__ import annotations
 
 import base64
-import binascii
 
 from swiftpy.core.config import Config, ConfigurationError, env
 
@@ -27,7 +26,7 @@ def decode_signing_key(raw_key: str) -> bytes:
             raise ConfigurationError("Malformed base64 signing key: empty payload.")
         try:
             return base64.b64decode(encoded.encode("ascii"), validate=True)
-        except (ValueError, binascii.Error, UnicodeEncodeError) as exc:
+        except ValueError as exc:
             raise ConfigurationError(
                 f"Malformed base64 application signing key: {exc}"
             ) from exc
@@ -55,10 +54,14 @@ def validate_signing_key(
     return decoded
 
 
-def resolve_configured_app_key(config: Config | None = None) -> str | None:
+def resolve_configured_app_key(
+    config: Config | None = None,
+    *,
+    allow_global_fallback: bool = True,
+) -> str | None:
     """Resolve ``app.key`` / ``key`` from Config (when declared) or ``env('APP_KEY')``."""
     cfg = config
-    if cfg is None:
+    if cfg is None and allow_global_fallback:
         try:
             cfg = Config.get_instance()
         except (ConfigurationError, RuntimeError):
@@ -76,10 +79,14 @@ def resolve_configured_app_key(config: Config | None = None) -> str | None:
     return None
 
 
-def resolve_configured_previous_keys(config: Config | None = None) -> list[str]:
+def resolve_configured_previous_keys(
+    config: Config | None = None,
+    *,
+    allow_global_fallback: bool = True,
+) -> list[str]:
     """Resolve retired keys for signature rotation from Config or environment."""
     cfg = config
-    if cfg is None:
+    if cfg is None and allow_global_fallback:
         try:
             cfg = Config.get_instance()
         except (ConfigurationError, RuntimeError):
