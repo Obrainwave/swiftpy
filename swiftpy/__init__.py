@@ -184,6 +184,7 @@ if TYPE_CHECKING:
         verify_password,
         verify_password_async,
     )
+    from swiftpy.support.number import Number
     from swiftpy.testing import (
         TestCase,
         TestClient,
@@ -338,6 +339,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'NotFoundError': ('swiftpy.core.exceptions', 'NotFoundError'),
     'NotInRule': ('swiftpy.validation', 'NotInRule'),
     'NullableRule': ('swiftpy.validation', 'NullableRule'),
+    'Number': ('swiftpy.support.number', 'Number'),
     'Paginator': ('swiftpy.database.pagination', 'Paginator'),
     'PathNormalizer': ('swiftpy.filesystem', 'PathNormalizer'),
     'PayloadTooLargeError': ('swiftpy.core.exceptions', 'PayloadTooLargeError'),
@@ -592,6 +594,7 @@ __all__ = [
     'NotFoundError',
     'NotInRule',
     'NullableRule',
+    'Number',
     'Paginator',
     'PathNormalizer',
     'PayloadTooLargeError',
