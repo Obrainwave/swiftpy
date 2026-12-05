@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/filesystem/paths.py config/ app/ routes/ database/ main.py tests/typing/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/filesystem/test_paths.py
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py config/ app/ routes/ database/ main.py tests/typing/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -187,6 +187,7 @@ jobs:
               assert config_path("app.py").name == "app.py"
               assert database_path("x").parent.name == "database"
               assert storage_path("x").parent.name == "storage"
+              app.config.set("app.url", "http://localhost:8000")
               assert asset("img/a.png") == "http://localhost:8000/img/a.png"
               assert secure_asset("img/a.png") == "https://localhost:8000/img/a.png"
               assert secure_url("u", [1]) == "https://localhost:8000/u/1"
