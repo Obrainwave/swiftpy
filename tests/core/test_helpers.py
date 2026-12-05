@@ -1,19 +1,48 @@
 from __future__ import annotations
 
+import asyncio
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
+import pytest
+
+import swiftpy as top_pkg
+import swiftpy.helpers as helpers_pkg
+from swiftpy import Application, Response, json_response
+from swiftpy import __all__ as top_level_all
+from swiftpy import app as top_level_app
 from swiftpy import isset as top_level_isset
+from swiftpy import request as top_level_request
+from swiftpy import resolve as top_level_resolve
+from swiftpy.core import container as container_module
 from swiftpy.core.config import Config
+from swiftpy.core.container import bind_container
+from swiftpy.core.container_exceptions import (
+    BindingNotFoundError,
+    PrimitiveResolutionError,
+    ResolutionError,
+)
+from swiftpy.core.context import Context
 from swiftpy.database.orm.model import Model
 from swiftpy.database.orm.relationships import HasOne
+from swiftpy.helpers import __all__ as helpers_all
+from swiftpy.helpers import app as helpers_app
+from swiftpy.helpers import helper as helper_mod
 from swiftpy.helpers import isset
+from swiftpy.helpers import request as helpers_request
+from swiftpy.helpers import resolve as helpers_resolve
+from swiftpy.helpers.helper import __all__ as helper_all
+from swiftpy.helpers.helper import app as helper_app
 from swiftpy.helpers.helper import isset as helper_isset
+from swiftpy.helpers.helper import request as helper_request
+from swiftpy.helpers.helper import resolve as helper_resolve
 from swiftpy.http.request import Request
 from swiftpy.schemas import BaseSchema, Field
+from swiftpy.testing.http_client import TestClient
 from swiftpy.validation.form_request import FormRequest
 from swiftpy.validation.validator import ValidatedData
 
@@ -386,3 +415,275 @@ async def test_isset_with_framework_types(tmp_path: Path) -> None:
     assert isset(item, "meta.region") is True
     assert isset(item, "meta.to_dict") is True
     assert isset(item, "__fields_set__") is False
+
+
+class _GreetingService:
+    def hello(self) -> str:
+        return "hi"
+
+
+class _RepoInterface:
+    def __init__(self, endpoint: str) -> None:
+        raise NotImplementedError
+
+    def source(self) -> str:
+        raise NotImplementedError
+
+
+class _AbstractRepo(ABC):
+    @abstractmethod
+    def source(self) -> str: ...
+
+
+class _MemoryRepo(_RepoInterface):
+    def __init__(self) -> None:
+        pass
+
+    def source(self) -> str:
+        return "memory"
+
+
+class _MemoryAbcRepo(_AbstractRepo):
+    def source(self) -> str:
+        return "abc-memory"
+
+
+class _SingletonCounter:
+    pass
+
+
+class _TransientItem:
+    pass
+
+
+def test_app_and_resolve_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert top_level_app is helper_app
+    assert helpers_app is helper_app
+    assert top_level_resolve is helper_resolve
+    assert helpers_resolve is helper_resolve
+
+    # 1. Unbootstrapped container raises RuntimeError without implicitly bootstrapping
+    monkeypatch.setattr(container_module, "_container_fallback", None)
+    token = container_module._container_var.set(None)
+    try:
+        with pytest.raises(RuntimeError, match="Application container not bootstrapped"):
+            top_level_app()
+        with pytest.raises(RuntimeError, match="Application container not bootstrapped"):
+            top_level_app(_GreetingService)
+        with pytest.raises(RuntimeError, match="Application container not bootstrapped"):
+            top_level_resolve(_GreetingService)
+        assert container_module._container_fallback is None
+    finally:
+        container_module._container_var.reset(token)
+
+    # 2. Container lifetimes, interface bindings, and resolution errors
+    application = Application(
+        auto_discover_providers=False,
+        config={"app": {"name": "AppOne"}},
+    )
+    assert top_level_app() is application.container
+    resolved_from_app = top_level_app(_GreetingService)
+    resolved_from_resolve = top_level_resolve(_GreetingService)
+    assert isinstance(resolved_from_app, _GreetingService)
+    assert isinstance(resolved_from_resolve, _GreetingService)
+    assert resolved_from_app.hello() == "hi"
+
+    abstract_target: type[Any] = _AbstractRepo
+    application.container.singleton(_SingletonCounter)
+    application.container.bind(_TransientItem)
+    application.container.bind(_RepoInterface, _MemoryRepo)
+    application.container.bind(abstract_target, _MemoryAbcRepo)
+
+    s1 = top_level_app(_SingletonCounter)
+    s2 = top_level_resolve(_SingletonCounter)
+    assert s1 is s2
+
+    t1 = top_level_app(_TransientItem)
+    t2 = top_level_resolve(_TransientItem)
+    assert t1 is not t2
+
+    repo_app = top_level_app(_RepoInterface)
+    repo_res = top_level_resolve(_RepoInterface)
+    assert isinstance(repo_app, _MemoryRepo)
+    assert isinstance(repo_res, _MemoryRepo)
+    assert repo_app.source() == "memory"
+
+    abc_app = top_level_app(abstract_target)
+    abc_res = top_level_resolve(_AbstractRepo)
+    assert isinstance(abc_app, _MemoryAbcRepo)
+    assert isinstance(abc_res, _MemoryAbcRepo)
+    assert abc_app.source() == "abc-memory"
+
+    with pytest.raises(PrimitiveResolutionError):
+        top_level_app(int)
+    with pytest.raises(PrimitiveResolutionError):
+        top_level_resolve(str)
+
+    # 3. Multi-application container/config isolation via bind_container
+    app_two = Application(
+        auto_discover_providers=False,
+        config={"app": {"name": "AppTwo"}},
+    )
+    # Unbound dependencies in app_two raise expected container resolution errors
+    unbound_token: Any = "unbound.service.token"
+    with pytest.raises(ResolutionError):
+        top_level_app(_RepoInterface)
+    with pytest.raises(TypeError):
+        top_level_app(abstract_target)
+    with pytest.raises(TypeError):
+        top_level_resolve(_AbstractRepo)
+    with pytest.raises(BindingNotFoundError):
+        top_level_app(unbound_token)
+    with pytest.raises(BindingNotFoundError):
+        top_level_resolve(unbound_token)
+
+    with bind_container(application.container):
+        assert top_level_app() is application.container
+        assert top_level_app(Config).get("app.name") == "AppOne"
+        assert isinstance(top_level_app(_RepoInterface), _MemoryRepo)
+        assert isinstance(top_level_app(abstract_target), _MemoryAbcRepo)
+        # Direct ABC resolution via app() and resolve() works without type workarounds
+        direct_abc_app = top_level_app(_AbstractRepo)
+        assert isinstance(direct_abc_app, _MemoryAbcRepo)
+
+    with bind_container(app_two.container):
+        assert top_level_app() is app_two.container
+        assert top_level_app(Config).get("app.name") == "AppTwo"
+        with pytest.raises(ResolutionError):
+            top_level_app(_RepoInterface)
+        with pytest.raises(TypeError):
+            top_level_app(_AbstractRepo)
+        with pytest.raises(BindingNotFoundError):
+            top_level_app(unbound_token)
+
+
+@pytest.mark.asyncio
+async def test_request_helper_in_and_out_of_request_context() -> None:
+    assert top_level_request is helper_request
+    assert helpers_request is helper_request
+
+    Context.clear()
+    with pytest.raises(RuntimeError, match="No active HTTP request"):
+        top_level_request()
+    with pytest.raises(RuntimeError, match="No active HTTP request"):
+        top_level_request("key")
+
+    application = Application(auto_discover_providers=False)
+
+    @application.post("/echo")
+    async def echo(req: Request) -> Response:
+        assert top_level_request() is req
+        bad_key: Any = 123
+        with pytest.raises(TypeError):
+            top_level_request(bad_key)
+        await asyncio.sleep(0)
+        return json_response(
+            {
+                "name": top_level_request("name"),
+                "nullable_is_none": top_level_request("nullable", "fallback") is None,
+                "role": top_level_request("role", "guest"),
+                "page": top_level_request("page"),
+            }
+        )
+
+    @application.post("/echo-no-req-param")
+    async def echo_no_req_param() -> Response:
+        assert top_level_request(None) is top_level_request()
+        return json_response(
+            {
+                "name": top_level_request("name"),
+                "page": top_level_request("page"),
+                "role": top_level_request("role", "guest"),
+            }
+        )
+
+    client = TestClient(application)
+    res = await client.post("/echo?page=2", json={"name": "Ada", "nullable": None})
+    res.assert_ok()
+    res.assert_json(
+        {
+            "name": "Ada",
+            "nullable_is_none": True,
+            "role": "guest",
+            "page": "2",
+        }
+    )
+
+    # Handlers omitting Request parameter still preload JSON and form bodies for request(key)
+    res_no_req_json = await client.post("/echo-no-req-param?page=5", json={"name": "Grace"})
+    res_no_req_json.assert_ok()
+    res_no_req_json.assert_json({"name": "Grace", "page": "5", "role": "guest"})
+
+    res_no_req_form = await client.post(
+        "/echo-no-req-param?page=6",
+        data={"name": "Linus"},
+    )
+    res_no_req_form.assert_ok()
+    res_no_req_form.assert_json({"name": "Linus", "page": "6", "role": "guest"})
+
+    # Concurrent requests do not leak request() state across tasks
+    concurrent_results = await asyncio.gather(
+        *(
+            client.post(
+                f"/echo?page={idx}",
+                json={"name": f"user-{idx}", "nullable": None},
+            )
+            for idx in range(20)
+        )
+    )
+    for idx, resp in enumerate(concurrent_results):
+        resp.assert_ok()
+        resp.assert_json(
+            {
+                "name": f"user-{idx}",
+                "nullable_is_none": True,
+                "role": "guest",
+                "page": str(idx),
+            }
+        )
+    assert Context.get("request") is None
+
+
+def test_v045_helper_export_parity_and_submodules() -> None:
+    expected_new = {
+        "DecryptException",
+        "DumpAndDie",
+        "UrlGenerationError",
+        "abort_if",
+        "abort_unless",
+        "action",
+        "app_path",
+        "asset",
+        "atap",
+        "base_path",
+        "blank",
+        "config_path",
+        "database_path",
+        "dd",
+        "decrypt",
+        "dump",
+        "encrypt",
+        "filled",
+        "literal",
+        "now",
+        "once",
+        "redirect",
+        "request",
+        "retry",
+        "secure_asset",
+        "secure_url",
+        "storage_path",
+        "tap",
+        "throw_if",
+        "throw_unless",
+        "to_action",
+        "today",
+    }
+    assert expected_new.issubset(set(top_level_all))
+    assert expected_new.issubset(set(helpers_all))
+    assert expected_new.issubset(set(helper_all))
+    assert set(helpers_all) == set(helper_all)
+
+    for name in expected_new:
+        assert getattr(top_pkg, name) is getattr(helpers_pkg, name)
+        assert getattr(helpers_pkg, name) is getattr(helper_mod, name)

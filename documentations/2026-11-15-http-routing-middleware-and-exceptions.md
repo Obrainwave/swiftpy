@@ -528,6 +528,27 @@ Available helpers in `swiftpy.http.response`:
 | `unauthorized(message="Unauthorized", headers=None)` | `401` | `{"detail": message}` + `WWW-Authenticate: Bearer` |
 | `forbidden(message="Forbidden")` | `403` | `{"detail": message}` |
 
+For HTTP redirects and reverse controller action URLs, import `redirect`, `action`, and `to_action` from `swiftpy` (or `swiftpy.helpers`):
+
+```python
+from app.http.controllers.order_controller import OrderController
+from swiftpy import Response, action, redirect, to_action
+
+
+@router.get("/legacy")
+async def legacy_redirect() -> Response:
+    return redirect("/v2/orders", status=301)
+
+
+@router.get("/go-order")
+async def go_order() -> Response:
+    # Generates Location from registered route handler or (Controller, "method")
+    url = action((OrderController, "show"), {"order_id": 7})
+    return to_action((OrderController, "show"), {"order_id": 7}, status=302, headers={"X-Next": url})
+```
+
+`redirect()` accepts statuses `301`, `302`, `303`, `307`, and `308`, rejects control characters/backslashes/`//` protocol-relative targets and non-HTTP(S) schemes, and builds absolute URLs (when `secure=True`/`False`) solely from `APP_URL` or ASGI server metadata—never from client `Host` headers. Always validate user-supplied redirect destinations against an allowlist to prevent open redirects.
+
 ### Custom Headers & Multiple Cookies
 
 `Response.headers` is a `ResponseHeaders` instance that protects against CR/LF/NUL header injection while allowing repeated headers such as `Set-Cookie`:

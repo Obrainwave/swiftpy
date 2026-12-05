@@ -9,5 +9,7 @@ CONFIG = {
     "enable_benchmarks": env_bool("APP_ENABLE_BENCHMARKS", False),
     "key": env("APP_KEY", ""),
     "url": env("APP_URL", "http://localhost:8000"),
+    "asset_url": env("ASSET_URL", ""),
+    "timezone": env("APP_TIMEZONE", "UTC"),
     "cipher": "AES-256-GCM",
 }

@@ -138,6 +138,8 @@ APP_KEY=
 # Keep APP_DEBUG=false in staging/production; enable only for local debugging.
 APP_DEBUG=false
 APP_URL=http://localhost:8000
+ASSET_URL=
+APP_TIMEZONE=UTC
 
 # Server (Uvicorn) & HTTP Proxy Trust
 SERVER_HOST=127.0.0.1
@@ -1169,6 +1171,8 @@ CONFIG = {
     "enable_benchmarks": env_bool("APP_ENABLE_BENCHMARKS", False),
     "key": env("APP_KEY", ""),
     "url": env("APP_URL", "http://localhost:8000"),
+    "asset_url": env("ASSET_URL", ""),
+    "timezone": env("APP_TIMEZONE", "UTC"),
     "cipher": "AES-256-GCM",
 }
 """
@@ -1682,7 +1686,7 @@ version = "0.1.0"
 description = "A SwiftPY web application"
 requires-python = ">=3.12"
 dependencies = [
-    "swiftpy-framework>=0.4.4",
+    "swiftpy-framework>=0.4.5",
     "uvicorn[standard]>=0.52.4",
     "asyncpg>=0.30.0",
     "redis>=8.1.0",

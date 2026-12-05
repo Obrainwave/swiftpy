@@ -3,16 +3,34 @@ from __future__ import annotations
 import inspect
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from typing import Any
+from typing import Any, overload
 
 from swiftpy.cache.cache import Cache
 from swiftpy.core.config import Config, env, env_bool
-from swiftpy.core.container import get_container
+from swiftpy.core.container import Container, get_container
 from swiftpy.core.container_exceptions import BindingNotFoundError, ResolutionError
+from swiftpy.core.context import Context
 from swiftpy.database.orm.model import Model
 from swiftpy.events.dispatcher import EventDispatcher
 from swiftpy.filesystem.manager import FilesystemManager
 from swiftpy.filesystem.uploads.handlers import FormData
+from swiftpy.helpers.paths import (
+    app_path,
+    base_path,
+    config_path,
+    database_path,
+    storage_path,
+)
+from swiftpy.helpers.urls import (
+    UrlGenerationError,
+    action,
+    asset,
+    redirect,
+    secure_asset,
+    secure_url,
+    to_action,
+)
+from swiftpy.http.exceptions import abort, abort_if, abort_unless
 from swiftpy.http.request import Request
 from swiftpy.mail.manager import MailManager
 from swiftpy.queue.dispatcher import QueueDispatcher
@@ -20,6 +38,10 @@ from swiftpy.queue.job import Job
 from swiftpy.scheduling.scheduler import Scheduler
 from swiftpy.schemas.base import BaseSchema
 from swiftpy.support.arr import Arr
+from swiftpy.support.crypt import DecryptException, decrypt, encrypt
+from swiftpy.support.dates import now, today
+from swiftpy.support.debug import DumpAndDie, dd, dump
+from swiftpy.support.flow import once, retry, throw_if, throw_unless
 from swiftpy.support.hashing import (
     hash_password,
     hash_password_async,
@@ -28,15 +50,59 @@ from swiftpy.support.hashing import (
 )
 from swiftpy.support.number import Number
 from swiftpy.support.strings import pluralize, snake_case
+from swiftpy.support.values import atap, blank, filled, literal, tap
 from swiftpy.validation.form_request import FormRequest
 from swiftpy.websockets.manager import WebSocketManager
 
 _MISSING = object()
 
 
-def app() -> Any:
-    """Return the application container."""
-    return get_container()
+@overload
+def app() -> Container: ...
+
+
+@overload
+def app[T](target: type[T]) -> T: ...
+
+
+@overload
+def app(target: type[Any]) -> Any: ...
+
+
+def app(target: type[Any] | None = None) -> Any:
+    """Return the application container, or resolve ``target`` from it."""
+    c_inst = get_container()
+    if target is None:
+        return c_inst
+    return c_inst.resolve(target)
+
+
+@overload
+def request(key: None = None) -> Request: ...
+
+
+@overload
+def request(key: str, default: Any = None) -> Any: ...
+
+
+@overload
+def request(key: str | None, default: Any = None) -> Any: ...
+
+
+def request(key: str | None = None, default: Any = None) -> Any:
+    """Return the current active ``Request`` from context, or obtain an input field value."""
+    active = Context.get("request")
+    if active is None:
+        raise RuntimeError("No active HTTP request in the current context.")
+    if not isinstance(active, Request):
+        raise TypeError(f"Expected Request in context, got {type(active).__name__}")
+    if key is None:
+        return active
+    if not isinstance(key, str):
+        raise TypeError(
+            f"request() key must be a str or None, got {type(key).__name__}"
+        )
+    return active.get(key, default)
 
 
 def cache(driver_name: str | None = None) -> Any:
@@ -106,6 +172,14 @@ def config(key: str | None = None, default: Any = None) -> Any:
 def container() -> Any:
     """Return the IoC container."""
     return get_container()
+
+
+@overload
+def resolve[T](target: type[T]) -> T: ...
+
+
+@overload
+def resolve(target: type[Any]) -> Any: ...
 
 
 def resolve(target: type[Any]) -> Any:
@@ -339,25 +413,59 @@ def isset(data: Any, *keys: Any) -> bool:
 
 __all__ = [
     "Arr",
+    "DecryptException",
+    "DumpAndDie",
     "Number",
+    "UrlGenerationError",
+    "abort",
+    "abort_if",
+    "abort_unless",
+    "action",
     "app",
+    "app_path",
+    "asset",
+    "atap",
+    "base_path",
+    "blank",
     "cache",
     "config",
+    "config_path",
     "container",
+    "database_path",
+    "dd",
+    "decrypt",
     "dispatch",
     "dispatcher",
+    "dump",
+    "encrypt",
     "env",
     "env_bool",
     "event",
+    "filled",
     "hash_password",
     "hash_password_async",
     "isset",
+    "literal",
     "mail",
+    "now",
+    "once",
     "pluralize",
     "queue",
+    "redirect",
+    "request",
     "resolve",
+    "retry",
     "scheduler",
+    "secure_asset",
+    "secure_url",
     "snake_case",
+    "storage",
+    "storage_path",
+    "tap",
+    "throw_if",
+    "throw_unless",
+    "to_action",
+    "today",
     "verify_password",
     "verify_password_async",
     "websocket_manager",

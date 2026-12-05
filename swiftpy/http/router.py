@@ -153,6 +153,7 @@ def _resolve_handler_type_hints(
 
     globalns: dict[str, Any] = getattr(handler, "__globals__", {})
 
+    hints: dict[str, Any]
     try:
         hints = get_type_hints(handler, globalns=globalns, localns=merged_locals)
     except (NameError, TypeError, ValueError):
@@ -788,6 +789,8 @@ class Router:
         self._static_websocket_routes: dict[str, Route] = {}
         self._dynamic_routes_by_method: dict[str, list[Route]] = {}
         self._dynamic_websocket_routes: list[Route] = []
+        self._http_routes_by_handler: dict[Any, list[Route]] = {}
+        self._unhashable_http_routes: list[Route] = []
         self._registered_keys: set[tuple[str, str]] = set()
         self._counter = 0
 
@@ -1038,6 +1041,20 @@ class Router:
                 if route not in dyn_list:
                     dyn_list.append(route)
                     dyn_list.sort(key=lambda r: r.precedence_key)
+            raw_handler: Any = getattr(route.handler, "__func__", route.handler)
+            canonical_handler = (
+                inspect.unwrap(raw_handler) if callable(raw_handler) else raw_handler
+            )
+            try:
+                handler_routes = self._http_routes_by_handler.setdefault(
+                    canonical_handler, []
+                )
+            except TypeError:
+                if route not in self._unhashable_http_routes:
+                    self._unhashable_http_routes.append(route)
+            else:
+                if route not in handler_routes:
+                    handler_routes.append(route)
 
         return route
 

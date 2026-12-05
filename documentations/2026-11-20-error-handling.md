@@ -66,6 +66,7 @@ async def cancel_order(order_id: int, request: Request) -> dict[str, bool]:
 - Calling `abort(404)` with no `message` defaults to the standard HTTP reason phrase (`"Not Found"`, `"Forbidden"`, `"Conflict"`, etc.) via `http.HTTPStatus`.
 - Calling `abort(status_code)` with an integer outside `100..599` (or a boolean) raises `ValueError`.
 - Passing optional `headers={"Retry-After": "60"}` attaches those headers to the generated JSON response.
+- Conditional helpers `abort_if(condition, status_code, message=None, *, headers=None)` and `abort_unless(condition, status_code, message=None, *, headers=None)` are also exported from `swiftpy` and `swiftpy.core.exceptions` for concise guard checks.
 
 ---
 
@@ -198,6 +199,7 @@ When configured for single-error mode—via `FormRequest.stop_on_first_error = T
 ## Important Defaults & Safeguards
 
 - **Never catch bare `HttpException` inside broad service `try/except Exception:` blocks:** Doing so turns explicit `404`/`409`/`422` errors into `500` responses unless you re-raise `HttpException`.
+- **`dd()` halts via `DumpAndDie(HttpException)` (`500`):** Debug output goes strictly to `sys.stderr` (silenced when `APP_ENV=production` and `APP_DEBUG=false`), never into HTTP response bodies, and never terminates the ASGI worker process.
 - **`ClientDisconnect` passes through unlogged as an error:** Dropped client sockets during body reads or response streaming exit cleanly so healthy servers are not flooded with spurious `500` alerts.
 
 ---

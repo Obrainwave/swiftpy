@@ -14,6 +14,8 @@ from swiftpy.http.exceptions import (
     PayloadTooLargeError,
     TooManyRequestsError,
     abort,
+    abort_if,
+    abort_unless,
 )
 from swiftpy.http.response import Response, json_response, unprocessable
 from swiftpy.validation.exceptions import ValidationException
@@ -127,6 +129,7 @@ def _infer_exception_handler_order(
             "Exception handlers must accept exactly two parameters: (request, exc) or (exc, request)."
         )
 
+    hints: dict[str, Any]
     try:
         hints = get_type_hints(handler)
     except (AttributeError, NameError, TypeError, ValueError):
@@ -232,8 +235,14 @@ class ExceptionHandler:
         req_path = request.path if request is not None else "-"
 
         # 1. Custom exception handlers selected by MRO specificity
+        # When debug=False, generic base-class handlers (e.g. HttpException) must not
+        # accidentally intercept DumpAndDie and expose its message; only an explicit
+        # handler registered directly for DumpAndDie applies in non-debug mode.
+        is_dump_and_die = getattr(exc, "_is_dump_and_die", False) is True
         for cls in type(exc).__mro__:
             if not issubclass(cls, Exception):
+                continue
+            if is_dump_and_die and not self.debug and cls is not type(exc):
                 continue
             handler = self._custom_handlers.get(cls)
             if handler is not None:
@@ -356,4 +365,6 @@ __all__ = [
     "UnauthorizedError",
     "ValidationError",
     "abort",
+    "abort_if",
+    "abort_unless",
 ]
