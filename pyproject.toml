@@ -10,7 +10,7 @@ dev = [
 
 [project]
 name = "swiftpy-framework"
-version = "0.4.5"
+version = "0.4.6"
 description = "SwiftPY is a new generation async-first Python framework purpose built for the modern API and AI economy."
 requires-python = ">=3.12"
 dependencies = [
@@ -44,6 +44,11 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+]
+
+[project.optional-dependencies]
+views = [
+    "jinja2>=3.1",
 ]
 
 [project.urls]

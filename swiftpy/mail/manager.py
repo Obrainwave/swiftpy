@@ -210,6 +210,8 @@ class MailManager:
             tags=list(message.tags),
             metadata=dict(message.metadata),
         )
+        if outbound.view is not None and outbound.html_body is None:
+            outbound.html_body = await outbound.view.render()
 
         # Enforce upfront limits for known sizes across all transports
         total_known = len((outbound.text_body or "").encode("utf-8")) + len(

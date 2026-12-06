@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import logging
@@ -62,6 +63,11 @@ from swiftpy.scheduling.cron import resolve_timezone
 from swiftpy.scheduling.exceptions import InvalidScheduleError
 from swiftpy.scheduling.scheduler import Scheduler, ensure_memory_driver_allowed
 from swiftpy.schemas.base import BaseSchema, _extract_request_mapping
+from swiftpy.support.defer import (
+    clear_deferred_scope,
+    enter_deferred_scope,
+    flush_deferred_scope,
+)
 from swiftpy.support.keys import (
     resolve_configured_app_key,
     validate_signing_key,
@@ -69,6 +75,7 @@ from swiftpy.support.keys import (
 from swiftpy.validation.exceptions import ValidationException
 from swiftpy.validation.form_request import FormRequest, unwrap_form_annotation
 from swiftpy.validation.validator import validate
+from swiftpy.views.engine import View, ViewEngine
 from swiftpy.websockets.connection import (
     WebSocketConnection,
     WebSocketDisconnect,
@@ -155,6 +162,26 @@ class FrameworkServiceProvider(ServiceProvider):
                 )
 
             self.container.singleton(LogManager, _build_log_manager)
+
+        if not self.container.has(ViewEngine):
+
+            def _build_view_engine(c: Container) -> ViewEngine:
+                app_inst = c.get_singleton(Application)
+                return ViewEngine(
+                    config=c.resolve(Config) if c.has(Config) else None,
+                    base_path=(
+                        app_inst.project_root
+                        if isinstance(app_inst, Application)
+                        else None
+                    ),
+                    auto_reload=(
+                        app_inst.debug
+                        if isinstance(app_inst, Application)
+                        else None
+                    ),
+                )
+
+            self.container.singleton(ViewEngine, _build_view_engine)
 
         if self.container.has(Config):
             cfg = self.container.resolve(Config)
@@ -1025,10 +1052,12 @@ class Application:
 
                 if isinstance(res, Response):
                     return res
+                if isinstance(res, View):
+                    return await res.to_response()
                 if isinstance(res, (dict, list, BaseSchema)):
                     return json_response(res)
                 raise TypeError(
-                    f"Route handler must return a Response, dict, list, or BaseSchema, got {type(res).__name__}"
+                    f"Route handler must return a Response, View, dict, list, or BaseSchema, got {type(res).__name__}"
                 )
             except ClientDisconnect:
                 raise
@@ -1824,11 +1853,19 @@ class Application:
             with bind_container(self.container):
                 request: Request | None = None
                 response_started = False
+                sent_status: int | None = None
+                request_errored = False
+                client_disconnected = False
+                cancelled = False
+                defer_token = enter_deferred_scope()
 
                 async def tracked_send(message: dict[str, Any]) -> None:
-                    nonlocal response_started
+                    nonlocal response_started, sent_status
                     if message.get("type") == "http.response.start":
                         response_started = True
+                        raw_status = message.get("status")
+                        if isinstance(raw_status, int):
+                            sent_status = raw_status
                     await send(message)
 
                 try:
@@ -1859,6 +1896,7 @@ class Application:
                     except ClientDisconnect:
                         raise
                     except Exception as exc:
+                        request_errored = True
                         logger.exception("Error while sending HTTP response")
                         if not response_started:
                             fallback = await self._handle_exception_safely(
@@ -1874,9 +1912,14 @@ class Application:
                             await fallback.send(tracked_send, send_body=send_body)
 
                 except ClientDisconnect:
+                    client_disconnected = True
                     logger.debug("Client disconnected before request completed")
                     return
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
                 except Exception as exc:  # noqa: BLE001
+                    request_errored = True
                     if not response_started:
                         fallback = await self._handle_exception_safely(
                             exc, request=request
@@ -1892,16 +1935,29 @@ class Application:
                                 tracked_send, send_body=fallback_send_body
                             )
                         except ClientDisconnect:
+                            client_disconnected = True
                             logger.debug(
                                 "Client disconnected before fallback response completed"
                             )
 
                 finally:
-                    if request is not None:
-                        await request.close()
-                    if scope.get("type") == "http":
-                        await self.container.aclose_scoped()
-                        Context.clear()
+                    try:
+                        if cancelled:
+                            clear_deferred_scope(defer_token)
+                        else:
+                            succeeded = (
+                                not request_errored
+                                and not client_disconnected
+                                and sent_status is not None
+                                and sent_status < 400
+                            )
+                            await flush_deferred_scope(defer_token, succeeded=succeeded)
+                    finally:
+                        if request is not None:
+                            await request.close()
+                        if scope.get("type") == "http":
+                            await self.container.aclose_scoped()
+                            Context.clear()
 
         except Exception:
             logger.exception("Fatal error in ASGI dispatch")

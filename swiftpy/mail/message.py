@@ -12,6 +12,7 @@ from swiftpy.mail.exceptions import (
     InvalidAddressError,
     MailValidationError,
 )
+from swiftpy.views.engine import View
 
 _CRLF_PATTERN = re.compile(r"[\r\n\0]")
 _BASIC_EMAIL_REGEX = re.compile(
@@ -105,6 +106,7 @@ class MailMessage:
     html_body: str | None = None
     template: str | None = None
     context: dict[str, Any] = field(default_factory=dict)
+    view: View | None = None
     attachments: list[Attachment] = field(default_factory=list)
     headers: dict[str, str] = field(default_factory=dict)
     tags: list[str] = field(default_factory=list)
@@ -133,6 +135,12 @@ class MailMessage:
         # Validate reply_to
         if self.reply_to:
             self.reply_to = _validate_address(self.reply_to, "reply_to")
+
+        # Validate template view
+        if self.view is not None and not isinstance(self.view, View):
+            raise MailValidationError(
+                f"Email view must be a View instance or None, got {type(self.view).__name__}"
+            )
 
         # Validate headers
         normalized_headers: dict[str, str] = {}

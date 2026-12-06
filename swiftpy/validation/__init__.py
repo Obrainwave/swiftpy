@@ -62,6 +62,7 @@ from swiftpy.validation.validator import (
     ValidationResult,
     Validator,
     validate,
+    validator,
 )
 
 __all__ = [
@@ -124,4 +125,5 @@ __all__ = [
     "unique",
     "url",
     "validate",
+    "validator",
 ]

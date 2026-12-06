@@ -39,7 +39,9 @@ class Mailable(ABC):
                 f"got {type(result).__name__}"
             )
 
-        if result.template:
+        if result.view is not None and result.html_body is None:
+            result.html_body = await result.view.render()
+        elif result.template:
             renderer = MailTemplateRenderer.get_instance()
             rendered = await renderer.render(result.template, result.context)
             if rendered.html and not result.html_body:

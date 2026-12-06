@@ -38,9 +38,11 @@ from swiftpy.queue.job import Job
 from swiftpy.scheduling.scheduler import Scheduler
 from swiftpy.schemas.base import BaseSchema
 from swiftpy.support.arr import Arr
+from swiftpy.support.benchmark import Benchmark
 from swiftpy.support.crypt import DecryptException, decrypt, encrypt
 from swiftpy.support.dates import now, today
 from swiftpy.support.debug import DumpAndDie, dd, dump
+from swiftpy.support.defer import DeferredCallback, defer, deferred_scope
 from swiftpy.support.flow import once, retry, throw_if, throw_unless
 from swiftpy.support.hashing import (
     hash_password,
@@ -49,9 +51,28 @@ from swiftpy.support.hashing import (
     verify_password_async,
 )
 from swiftpy.support.number import Number
+from swiftpy.support.sleep import Sleep, SleepFake
 from swiftpy.support.strings import pluralize, snake_case
-from swiftpy.support.values import atap, blank, filled, literal, tap
+from swiftpy.support.timebox import Timebox
+from swiftpy.support.uri import Uri
+from swiftpy.support.values import (
+    atap,
+    atransform,
+    blank,
+    filled,
+    literal,
+    tap,
+    transform,
+)
 from swiftpy.validation.form_request import FormRequest
+from swiftpy.validation.validator import validator
+from swiftpy.views.engine import (
+    View,
+    ViewEngine,
+    ViewError,
+    ViewNotFoundError,
+    view,
+)
 from swiftpy.websockets.manager import WebSocketManager
 
 _MISSING = object()
@@ -413,10 +434,20 @@ def isset(data: Any, *keys: Any) -> bool:
 
 __all__ = [
     "Arr",
+    "Benchmark",
     "DecryptException",
+    "DeferredCallback",
     "DumpAndDie",
     "Number",
+    "Sleep",
+    "SleepFake",
+    "Timebox",
+    "Uri",
     "UrlGenerationError",
+    "View",
+    "ViewEngine",
+    "ViewError",
+    "ViewNotFoundError",
     "abort",
     "abort_if",
     "abort_unless",
@@ -425,6 +456,7 @@ __all__ = [
     "app_path",
     "asset",
     "atap",
+    "atransform",
     "base_path",
     "blank",
     "cache",
@@ -434,6 +466,8 @@ __all__ = [
     "database_path",
     "dd",
     "decrypt",
+    "defer",
+    "deferred_scope",
     "dispatch",
     "dispatcher",
     "dump",
@@ -466,8 +500,11 @@ __all__ = [
     "throw_unless",
     "to_action",
     "today",
+    "transform",
+    "validator",
     "verify_password",
     "verify_password_async",
+    "view",
     "websocket_manager",
     "ws_manager",
 ]

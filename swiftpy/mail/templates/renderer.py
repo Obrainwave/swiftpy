@@ -93,6 +93,15 @@ class MailTemplateRenderer:
         base_name = template_name
         if base_name.endswith((".html", ".txt")):
             base_name = base_name.rsplit(".", 1)[0]
+        if (
+            "." in base_name
+            and "/" not in base_name
+            and "\\" not in base_name
+            and ".." not in base_name
+            and not base_name.startswith(".")
+            and not base_name.endswith(".")
+        ):
+            base_name = base_name.replace(".", "/")
 
         # Verify traversal safety
         html_path = self._resolve_template_path(base_name, "html")

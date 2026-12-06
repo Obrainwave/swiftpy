@@ -4,6 +4,26 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-05
+
+### Added
+- **Value Transformation & Validator Helpers (`swiftpy/support/values.py`, `swiftpy/validation/validator.py`, `swiftpy/validation/__init__.py`):**
+  - Added `transform(value, callback, default=None)` and async `atransform()` executing `callback(value)` when `filled(value)` is true, evaluating non-`type` callable defaults (0-arg or 1-arg), and rejecting awaitable results cleanly in synchronous `transform()`.
+  - Added `validator(data, rules, messages=None, *, registry=None, stop_on_first_error=False) -> Validator` matching the 3-argument `(data, rules, messages)` order while rejecting un-awaited `Request` instances with a clear `TypeError` pointing to `await validate(request, rules)`.
+- **HTML Views & Email Integration (`swiftpy/views/`, `swiftpy/core/application.py`, `swiftpy/mail/`):**
+  - Added `ViewEngine`, `View`, `ViewError`, `ViewNotFoundError`, and `view()` supporting dot/slash template paths (`"auth.login"` -> `views/auth/login.html`), `namespace::template` package roots (`add_namespace()`), optional `[views]` extra (`jinja2.sandbox.SandboxedEnvironment` with `enable_async=True`, `auto_reload` tied to `app.debug`, production template caching, and `finalize` callable/object guards), fail-closed built-in fallback renderer (HTML/quote-escaping scalar substitution blocking control tags, private `_`/dunder access, and non-scalar values), off-loop path resolution (`asyncio.to_thread`), and traversal/symlink-escape protection.
+  - Registered `ViewEngine` singleton in `FrameworkServiceProvider` bound to `Application.project_root` (plus optional `views.path`/`views.paths`), enabled direct `return view(...)` responses in `Application._wrap_handler()`, added optional `view: View | None = None` support to `MailMessage` / `Mailable` / `Mail` / `MailManager`, and added dot-notation template normalization to `MailTemplateRenderer.render()`.
+- **Benchmarking, Deferred Callbacks, Async Sleep, Timebox & Uri (`swiftpy/support/benchmark.py`, `swiftpy/support/defer.py`, `swiftpy/support/sleep.py`, `swiftpy/support/timebox.py`, `swiftpy/support/uri.py`, `swiftpy/queue/worker.py`, `swiftpy/console/`):**
+  - Added `Benchmark` (`measure`, `value`, `dd`, `measure_async`, `value_async`, `dd_async`) using `time.perf_counter_ns()`, bounded `iterations` (`<= 1_000_000`), and `support.debug.dd()` integration.
+  - Added `defer(callback, *, name=None, always=False, timeout=None)`, `DeferredCallback`, and `deferred_scope(timeout=None)` using task-owned `Context` queues (`<= 1_000` entries), flushing strictly *after* HTTP response transmission in `Application.__call__` (and wrapping `QueueWorker.process_job`, `run_app_action`, and `SeedCommand._execute_seed`) while running only `.always()` callbacks on 4xx/5xx/exceptions/disconnects and propagating `asyncio.CancelledError`.
+  - Added immutable async `Sleep` (`for_`, `and_`, `while_`, `then`, `until`, `sleep`, `usleep`, `microsecond(s)`..`day(s)`) backed by `asyncio.sleep()` (yielding on zero/faked `while_()` iterations) and cross-context-safe `ContextVar`-isolated `Sleep.fake()` / `SleepFake`.
+  - Added async `Timebox` (`await Timebox().call(callback, microseconds=...)`, `.return_early()`, `.dont_return_early()`) with concurrency-safe per-invocation state and full delay enforcement on `Exception`.
+  - Added immutable stdlib-backed `Uri` (`origin`, `scheme`, `authority`, `host`, `port`, `path`, `path_segments`, `query`, `query_params`, `fragment`, `with_query`, `with_query_if_missing`, `replace_query`, `push_onto_query`, `without_query`) with control-char/`1..65535` port/`32,768`-char length validation, early `parse_qsl(..., max_num_fields=...)` / encoding caps (`<= 1_000` params, depth `<= 8`), ignored empty keys, and conflict rejection on mixed scalar/nested keys.
+- **Exports, Typing, Tests, CI & Documentation:** Re-exported all new symbols through `swiftpy.support`, `swiftpy.views`, `swiftpy.validation`, `swiftpy.helpers`, and lazy top-level `swiftpy`; added `tests/views/test_views.py`, `tests/validation/test_validator_helper.py`, `tests/support/test_benchmark.py`, `tests/support/test_defer.py`, `tests/support/test_sleep.py`, `tests/support/test_timebox.py`, `tests/support/test_uri.py`, `tests/typing/test_v046_helpers_typing.py`, expanded `tests/support/test_values.py`, `tests/mail/test_templates.py`, `tests/mail/test_mailable.py`, `tests/core/test_helpers.py`, `.github/workflows/ci.yml`, and developer docs (`documentations/`).
+
+### Changed
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` dependency floor (`swiftpy/console/commands/new.py`), `tests/console/test_phase9_cli_remediation.py`, [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [Documentation Plan](docs/2026-11-14_documentation_plan.md), [README.md](README.md), and `uv.lock` to `0.4.6`.
+
 ## [0.4.5] - 2026-12-04
 
 ### Added
