@@ -3,6 +3,7 @@ from __future__ import annotations
 import types
 from collections.abc import Callable
 from contextvars import ContextVar, Token
+from dataclasses import replace
 from typing import Any, Self, TypedDict
 
 from swiftpy.mail.mailable import Mailable
@@ -267,6 +268,8 @@ class Mail:
             sent_mailable: Mailable | None = mailable_or_message
         else:
             msg = mailable_or_message
+            if msg.view is not None and msg.html_body is None:
+                msg = replace(msg, html_body=await msg.view.render())
             target_mailer = mailer
             sent_mailable = None
 

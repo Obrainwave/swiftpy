@@ -199,6 +199,10 @@ async def cookie_demo() -> Response:
 
 `StreamingResponse` omits `Content-Length`, streams chunks from any `AsyncIterator[bytes | str]`, and always awaits `.aclose()` (if defined on the iterator) in a `finally` block when streaming completes or aborts. Note that `HEAD` requests automatically suppress sending response body bytes while retaining headers.
 
+### 4. Returning HTML Views (`view()`)
+
+Route handlers may also return a `View` directly (`return view("auth.login", {"title": "Sign In"})`), which SwiftPY's ASGI dispatcher automatically renders via `ViewEngine` and converts to an HTML `Response` (`text/html; charset=utf-8`). See [Helpers & Support Utilities](2026-11-15-helpers-and-support-utilities.md#html-views-view-view-viewengine).
+
 ---
 
 ## Important Defaults & Safeguards

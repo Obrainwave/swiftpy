@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py config/ app/ routes/ database/ main.py tests/typing/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/filesystem/test_paths.py
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py config/ app/ routes/ database/ main.py tests/typing/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -111,17 +111,25 @@ jobs:
           import swiftpy.testing
           from swiftpy import (
               Application,
+              Benchmark,
               Number,
               Request,
+              Sleep,
+              Timebox,
+              Uri,
+              View,
               abort_if,
               abort_unless,
               app_path,
               asset,
+              atransform,
               base_path,
               blank,
               config_path,
               database_path,
               decrypt,
+              defer,
+              deferred_scope,
               encrypt,
               filled,
               json_response,
@@ -138,6 +146,9 @@ jobs:
               throw_if,
               throw_unless,
               today,
+              transform,
+              validator,
+              view,
           )
           from swiftpy.ai.client import AI, AIClient
           from swiftpy.ai.embeddings import EmbeddingsClient, generate_deterministic_embedding
@@ -209,6 +220,20 @@ jobs:
               assert _smoke_once() == 7
               app.config.set("app.key", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
               assert decrypt(encrypt({"v": 45})) == {"v": 45}
+              assert transform(5, lambda v: v * 2) == 10
+              assert await atransform(None, lambda v: v, "blank") == "blank"
+              assert (await validator({"n": "Ada"}, {"n": "required"}).validate()).passes()
+              assert Benchmark.value(lambda: 9)[0] == 9
+              ran_defer = []
+              async with deferred_scope():
+                  defer(lambda: ran_defer.append("ok"))
+              assert ran_defer == ["ok"]
+              with Sleep.fake() as sf:
+                  assert await Sleep.for_(1).second().then(lambda: "ok") == "ok"
+                  sf.assert_slept_times(1)
+              assert await Timebox().call(lambda b: b.return_early(), microseconds=100) is not None
+              assert Uri("https://example.com/u").push_onto_query("f", ["a", "b"]).query() == "f=a&f=b"
+              assert view("mail.template").name == "mail.template"
 
           asyncio.run(main())
           '
@@ -280,8 +305,10 @@ jobs:
               AuthProxy,
               AuthUser,
               BaseSchema,
+              Benchmark,
               Container,
               DecryptException,
+              DeferredCallback,
               DumpAndDie,
               ExtensionsRule,
               FileRule,
@@ -296,11 +323,20 @@ jobs:
               Pivot,
               Request,
               Response,
+              Sleep,
+              SleepFake,
               SometimesRule,
+              Timebox,
               UniqueRule,
               UploadedFile,
+              Uri,
               UrlGenerationError,
               ValidatedData,
+              Validator,
+              View,
+              ViewEngine,
+              ViewError,
+              ViewNotFoundError,
               abort_if,
               abort_unless,
               action,
@@ -308,11 +344,14 @@ jobs:
               app_path,
               asset,
               atap,
+              atransform,
               base_path,
               blank,
               config_path,
               database_path,
               decrypt,
+              defer,
+              deferred_scope,
               dump,
               encrypt,
               extensions,
@@ -336,7 +375,10 @@ jobs:
               throw_unless,
               to_action,
               today,
+              transform,
               unique,
+              validator,
+              view,
           )
           from swiftpy.auth import auth
           from swiftpy.auth_manager import Auth as LegacyAuth
@@ -458,6 +500,25 @@ jobs:
               _dec_raw = assert_type(decrypt(_enc, serialize=False), str) if False else ""
               _ = (_p0, _p1, _p2, _p3, _p4, _u1, _u2, _u3, _r1, _b, _f, _lit, _n, _t, _th, _tu, _tu_opt, _ret, _ctr, _svc, _res_svc, _tp, _atp, _oc, _dec, _dec_raw, DecryptException, DumpAndDie, UrlGenerationError, action, to_action)
               return _enc
+
+
+          async def check_helpers_v046_contracts() -> str:
+              _tr = assert_type(transform(5, lambda v: v * 2), int | None)
+              _maybe_int: int | None = None
+              _atr = assert_type(await atransform(_maybe_int, lambda v: str(v), "blank"), str)
+              _val = assert_type(validator({"a": 1}, {"a": "required"}), Validator)
+              _vw = assert_type(view("mail.template", {"title": "Hi"}), View)
+              _bm = assert_type(Benchmark.measure(lambda: 1), float)
+              _bma = assert_type(await Benchmark.measure_async(lambda: 1), float)
+              async with deferred_scope():
+                  _dc = assert_type(defer(lambda: None).always(), DeferredCallback)
+              with Sleep.fake() as _sf:
+                  _sl = assert_type(await Sleep.for_(1).second().then(lambda: "ok"), str)
+                  assert_type(_sf, SleepFake)
+              _tb = assert_type(await Timebox().call(lambda b: b.return_early(), microseconds=10), Timebox)
+              _uri = assert_type(Uri("https://example.com/u").push_onto_query("f", ["a"]), Uri)
+              _ = (_tr, _atr, _val, _vw, _bm, _bma, _dc, _sl, _tb, ViewEngine, ViewError, ViewNotFoundError)
+              return _uri.query()
 
 
           def check_auth_contracts() -> AuthUser:

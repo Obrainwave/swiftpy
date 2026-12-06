@@ -159,10 +159,249 @@ def atap[T](
     return _run_atap(value, callback)
 
 
+def _default_accepts_value(fn: Callable[..., Any]) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (ValueError, TypeError):
+        return False
+    required_positional = 0
+    optional_positional = 0
+    has_var_positional = False
+    for param in sig.parameters.values():
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            if param.default is inspect.Parameter.empty:
+                required_positional += 1
+            else:
+                optional_positional += 1
+        elif param.kind is inspect.Parameter.VAR_POSITIONAL:
+            has_var_positional = True
+    return required_positional == 1 or (
+        required_positional == 0 and (optional_positional >= 1 or has_var_positional)
+    )
+
+
+def _invoke_transform_default(default: Any, value: Any, *, allow_awaitable: bool) -> Any:
+    if callable(default) and not isinstance(default, type):
+        fallback = default(value) if _default_accepts_value(default) else default()
+        if not allow_awaitable and isinstance(fallback, Awaitable):
+            if inspect.iscoroutine(fallback):
+                fallback.close()
+            raise TypeError(
+                "transform() default callback returned an awaitable; use atransform() for async callbacks."
+            )
+        return fallback
+    return default
+
+
+@overload
+def transform[T, R](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: None = None,
+) -> R | None: ...
+
+
+@overload
+def transform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: type[D],
+) -> R | type[D]: ...
+
+
+@overload
+def transform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: Callable[[T | None], D],
+) -> R | D: ...
+
+
+@overload
+def transform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: Callable[[], D],
+) -> R | D: ...
+
+
+@overload
+def transform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: D,
+) -> R | D: ...
+
+
+def transform(
+    value: Any,
+    callback: Callable[[Any], Any],
+    default: Any = None,
+) -> Any:
+    """
+    Execute ``callback(value)`` if ``value`` is filled (not blank) and return its result;
+    otherwise return ``default`` (invoking it if it is a non-type callable).
+    """
+    if not callable(callback):
+        raise TypeError(
+            f"transform() callback must be callable, got {type(callback).__name__}"
+        )
+    if filled(value):
+        result = callback(value)
+        if isinstance(result, Awaitable):
+            if inspect.iscoroutine(result):
+                result.close()
+            raise TypeError(
+                "transform() callback returned an awaitable; use atransform() for async callbacks."
+            )
+        return result
+    return _invoke_transform_default(default, value, allow_awaitable=False)
+
+
+@overload
+async def atransform[T, R](
+    value: T | None,
+    callback: Callable[[T], Awaitable[R]],
+    default: None = None,
+) -> R | None: ...
+
+
+@overload
+async def atransform[T, R](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: None = None,
+) -> R | None: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], Awaitable[R]],
+    default: type[D],
+) -> R | type[D]: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: type[D],
+) -> R | type[D]: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], Awaitable[R]],
+    default: Callable[[T | None], Awaitable[D]],
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], Awaitable[R]],
+    default: Callable[[], Awaitable[D]],
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], Awaitable[R]],
+    default: Callable[[T | None], D],
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], Awaitable[R]],
+    default: Callable[[], D],
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: Callable[[T | None], Awaitable[D]],
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: Callable[[], Awaitable[D]],
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: Callable[[T | None], D],
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: Callable[[], D],
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], Awaitable[R]],
+    default: D,
+) -> R | D: ...
+
+
+@overload
+async def atransform[T, R, D](
+    value: T | None,
+    callback: Callable[[T], R],
+    default: D,
+) -> R | D: ...
+
+
+async def atransform(
+    value: Any,
+    callback: Callable[[Any], Any],
+    default: Any = None,
+) -> Any:
+    """
+    Async variant of ``transform()`` supporting async callbacks and async default callables.
+    """
+    if not callable(callback):
+        raise TypeError(
+            f"atransform() callback must be callable, got {type(callback).__name__}"
+        )
+    if filled(value):
+        result = callback(value)
+        if isinstance(result, Awaitable):
+            return await result
+        return result
+    fallback = _invoke_transform_default(default, value, allow_awaitable=True)
+    if isinstance(fallback, Awaitable):
+        return await fallback
+    return fallback
+
+
 __all__ = [
     "atap",
+    "atransform",
     "blank",
     "filled",
     "literal",
     "tap",
+    "transform",
 ]

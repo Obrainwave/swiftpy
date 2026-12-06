@@ -30,6 +30,7 @@ from swiftpy.validation import (
     str_,
     unique,
     validate,
+    validator,
 )
 ```
 
@@ -197,7 +198,20 @@ async def update_user(request: Request, id: int) -> Response:
 
 You can also read matched route path parameters via `request.route("id")` (or `self.route("id")` inside a dynamic `FormRequest.rules()` method).
 
-Or use `await validate(data_or_request, schema, ...)` (`Validator(data, schema, ...).validate()`) when you want a `ValidationResult` instead of raising immediately in services, WebSocket handlers, or background jobs:
+Or use `await validate(data_or_request, schema, ...)` (or construct a `Validator` first via `validator(data, rules, messages=None, *, registry=None, stop_on_first_error=False)` and await `.validate()`) when you want a `ValidationResult` instead of raising immediately in services, WebSocket handlers, or background jobs:
+
+```python
+from swiftpy import validator
+
+val = validator(
+    {"email": "ada@example.com", "name": "Ada"},
+    {"email": "required|email", "name": "required|str|min:2"},
+    {"name.min": "Name is too short."},
+)
+res = await val.validate()
+```
+
+(`validator()` expects mapping data rather than a `Request` instance — pass `await request.input()` or call `await validate(request, rules)` directly.)
 
 ```python
 from __future__ import annotations

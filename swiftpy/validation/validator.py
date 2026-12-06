@@ -953,4 +953,46 @@ async def validate(
     return await validator.validate()
 
 
-__all__ = ["ValidatedData", "ValidationResult", "Validator", "validate"]
+def validator(
+    data: Mapping[str, Any] | Any,
+    rules: Mapping[str, Any],
+    messages: Mapping[str, str] | None = None,
+    *,
+    registry: RuleRegistry | None = None,
+    stop_on_first_error: bool = False,
+) -> Validator:
+    """
+    Create a ``Validator`` instance from mapping data, validation rules, and optional custom messages.
+    """
+    if _is_request_instance(data):
+        raise TypeError(
+            "validator() expects mapping data, not a Request instance; "
+            "use 'await validate(request, rules)' or pass 'await request.input()'."
+        )
+    if not isinstance(rules, Mapping):
+        raise TypeError(
+            f"validator() rules must be a Mapping, got {type(rules).__name__}"
+        )
+    if messages is not None and not isinstance(messages, Mapping):
+        raise TypeError(
+            f"validator() messages must be a Mapping or None, got {type(messages).__name__}"
+        )
+    if registry is not None and not isinstance(registry, RuleRegistry):
+        raise TypeError(
+            f"validator() registry must be a RuleRegistry or None, got {type(registry).__name__}"
+        )
+    if not isinstance(stop_on_first_error, bool):
+        raise TypeError(
+            f"validator() stop_on_first_error must be a bool, got {type(stop_on_first_error).__name__}"
+        )
+    payload: Any = dict(data) if isinstance(data, Mapping) else data
+    return Validator(
+        data=payload,
+        schema=rules,
+        registry=registry,
+        messages=messages,
+        stop_on_first_error=stop_on_first_error,
+    )
+
+
+__all__ = ["ValidatedData", "ValidationResult", "Validator", "validate", "validator"]

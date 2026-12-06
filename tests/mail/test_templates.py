@@ -43,6 +43,14 @@ async def test_mail_template_renderer_files(tmp_path: Path) -> None:
     assert rendered.html == "<h1>Welcome, Alice!</h1>"
     assert rendered.text == "Welcome, Alice!"
 
+    sub_dir = template_dir / "mail"
+    sub_dir.mkdir()
+    (sub_dir / "notice.html").write_text("<p>Hi {{ user }}</p>", encoding="utf-8")
+    (sub_dir / "notice.txt").write_text("Hi {{ user }}", encoding="utf-8")
+    dot_rendered = await renderer.render("mail.notice", {"user": "Bob"})
+    assert dot_rendered.html == "<p>Hi Bob</p>"
+    assert dot_rendered.text == "Hi Bob"
+
 
 @pytest.mark.asyncio
 async def test_mail_template_renderer_nested_and_missing_variables() -> None:

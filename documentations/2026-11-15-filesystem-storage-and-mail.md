@@ -339,7 +339,8 @@ Key `MailMessage` / `Envelope` behavior:
 
 By default, `MailTemplateRenderer` resolves templates inside `views/` (configurable via `MailTemplateRenderer(template_dir=...)`):
 
-- Passing `template="mail/welcome"` (or `"mail/welcome.html"`) renders **both** `views/mail/welcome.html` and `views/mail/welcome.txt` if present, populating `html_body` and/or `text_body` (explicitly set `html_body` / `text_body` on `MailMessage` take precedence).
+- Passing `template="mail/welcome"` (or `"mail/welcome.html"` or dot-separated `"mail.welcome"`) renders **both** `views/mail/welcome.html` and `views/mail/welcome.txt` if present, populating `html_body` and/or `text_body` (explicitly set `html_body` / `text_body` on `MailMessage` take precedence).
+- You can also pass a `View` directly to `MailMessage(subject=..., to=..., view=view("mail.welcome", {"name": "Ada"}))`, which renders HTML automatically in `Mailable.build_message()`, `Mail.send()`, and `MailManager.send()` when `html_body` is unset.
 - When `jinja2` is installed, SwiftPY uses `jinja2.sandbox.SandboxedEnvironment` with autoescaping enabled for `.html`/`.xml`. Without Jinja2, the built-in fallback renderer substitutes `{{ nested.var }}` with HTML quote escaping for `.html` and unescaped text for `.txt`.
 - Both directory traversal (`../...`) and private/dunder attribute lookups (`_...` / `__...`) raise `MailValidationError`.
 

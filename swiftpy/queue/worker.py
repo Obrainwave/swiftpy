@@ -28,6 +28,11 @@ from swiftpy.scheduling.store import (
     ScheduleStore,
     resolve_active_schedule_store,
 )
+from swiftpy.support.defer import (
+    clear_deferred_scope,
+    enter_deferred_scope,
+    flush_deferred_scope,
+)
 from swiftpy.support.keys import validate_signing_key
 
 logger = logging.getLogger("swiftpy.queue")
@@ -92,7 +97,7 @@ class QueueWorker:
         self.stop_when_empty = stop_when_empty
         self.timeout = timeout
         self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
-        self.concurrency = max(1, int(concurrency))
+        self.concurrency = max(1, concurrency)
         self.promote_interval = max(0.01, float(promote_interval))
         self.allow_unsigned = allow_unsigned
         self.schedule_store: ScheduleStore | None = schedule_store
@@ -528,41 +533,60 @@ class QueueWorker:
             await self.dispatcher.ack(queue, self.worker_id, raw_payload)
             return True
 
+        defer_token = enter_deferred_scope()
+        defer_cancelled = False
+        defer_flushed = False
         try:
-            await self._execute_job(job, effective_timeout)
+            try:
+                await self._execute_job(job, effective_timeout)
+            except asyncio.CancelledError:
+                defer_cancelled = True
+                clear_deferred_scope(defer_token)
+                # Worker task was cancelled mid-execution: preserve job and attempts by re-queuing at head
+                logger.warning(
+                    "Worker %s cancelled while processing job %s; re-queueing",
+                    self.worker_id,
+                    job.job_id,
+                )
+                requeue_payload = json.dumps(
+                    job.serialize(allow_unsigned=self.allow_unsigned),
+                    ensure_ascii=False,
+                )
+                await self.dispatcher.release(
+                    queue,
+                    self.worker_id,
+                    raw_payload,
+                    delay=0,
+                    new_payload=requeue_payload,
+                )
+                raise
+            except Exception as exc:  # noqa: BLE001 - user job handler can raise any standard Exception
+                await self._handle_job_failure(job, queue, raw_payload, data, exc)
+                defer_flushed = True
+                await flush_deferred_scope(defer_token, succeeded=False)
+                return False
+            else:
+                logger.info(
+                    "Worker %s completed job %s [%s]",
+                    self.worker_id,
+                    job.job_id,
+                    job.__class__.__name__,
+                )
+                await self.dispatcher.ack(queue, self.worker_id, raw_payload)
+                await self._mark_schedule_completed(job.data)
+                self.jobs_processed += 1
+                defer_flushed = True
+                await flush_deferred_scope(defer_token, succeeded=True)
+                return True
         except asyncio.CancelledError:
-            # Worker task was cancelled mid-execution: preserve job and attempts by re-queuing at head
-            logger.warning(
-                "Worker %s cancelled while processing job %s; re-queueing",
-                self.worker_id,
-                job.job_id,
-            )
-            requeue_payload = json.dumps(
-                job.serialize(allow_unsigned=self.allow_unsigned),
-                ensure_ascii=False,
-            )
-            await self.dispatcher.release(
-                queue,
-                self.worker_id,
-                raw_payload,
-                delay=0,
-                new_payload=requeue_payload,
-            )
+            defer_cancelled = True
             raise
-        except Exception as exc:  # noqa: BLE001 - user job handler can raise any standard Exception
-            await self._handle_job_failure(job, queue, raw_payload, data, exc)
-            return False
-        else:
-            logger.info(
-                "Worker %s completed job %s [%s]",
-                self.worker_id,
-                job.job_id,
-                job.__class__.__name__,
-            )
-            await self.dispatcher.ack(queue, self.worker_id, raw_payload)
-            await self._mark_schedule_completed(job.data)
-            self.jobs_processed += 1
-            return True
+        finally:
+            try:
+                if not defer_cancelled and not defer_flushed:
+                    await flush_deferred_scope(defer_token, succeeded=False)
+            finally:
+                clear_deferred_scope(defer_token)
 
     async def _handle_job_failure(
         self,
@@ -655,14 +679,14 @@ class QueueWorker:
             if self.allow_unsigned is not None
             else Job.get_allow_unsigned()
         )
-        if effective_key is None or not str(effective_key).strip():
+        if effective_key is None or not effective_key.strip():
             if not unsigned_allowed:
                 raise ConfigurationError(
                     "APP_KEY (>=32 bytes) is required to run QueueWorker. "
                     "Configure APP_KEY or pass allow_unsigned=True for local tests."
                 )
         else:
-            validate_signing_key(str(effective_key), purpose="APP_KEY")
+            validate_signing_key(effective_key, purpose="APP_KEY")
 
         self._setup_signal_handlers()
         self._is_working = True

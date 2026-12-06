@@ -10,6 +10,7 @@ import pytest
 
 from swiftpy import (
     atap,
+    atransform,
     blank,
     filled,
     helpers,
@@ -17,6 +18,7 @@ from swiftpy import (
     literal,
     support,
     tap,
+    transform,
 )
 from swiftpy.database.orm.collection import ModelCollection
 from swiftpy.database.orm.model import Model
@@ -89,16 +91,18 @@ class _AwaitableMethodHolder:
 
 
 def test_values_helper_exports_identity() -> None:
-    for name in ("atap", "blank", "filled", "literal", "tap"):
+    for name in ("atap", "atransform", "blank", "filled", "literal", "tap", "transform"):
         fn = getattr(values_module, name)
         assert getattr(support, name) is fn
         assert getattr(helpers, name) is fn
         assert getattr(helper_module, name) is fn
     assert atap is values_module.atap
+    assert atransform is values_module.atransform
     assert blank is values_module.blank
     assert filled is values_module.filled
     assert literal is values_module.literal
     assert tap is values_module.tap
+    assert transform is values_module.transform
 
 
 def test_blank_and_filled_matrix() -> None:
@@ -283,3 +287,108 @@ async def test_atap_async_callback_and_proxy_behavior() -> None:
 
     with pytest.raises(TypeError):
         _ = atap(model).name
+
+
+def test_transform_sync_behavior_and_defaults() -> None:
+    def double(v: int) -> int:
+        return v * 2
+
+    assert transform(5, double) == 10
+    assert transform(0, double) == 0
+    assert transform(False, lambda v: int(v) + 1) == 1
+    assert transform("swift", lambda s: s.upper()) == "SWIFT"
+
+    # Blank values skip callback and return default (or None)
+    calls = 0
+
+    def tracked(v: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return v
+
+    blank_cases: tuple[Any, ...] = (None, "", "   ", [], {}, set(), (), b"")
+    for blank_val in blank_cases:
+        assert transform(blank_val, tracked) is None
+        assert transform(blank_val, tracked, "The value is blank") == "The value is blank"
+    assert calls == 0
+
+    # Callable default: 0-arg and 1-arg both work; type objects are returned uncalled
+    assert transform(None, double, lambda: "computed-zero") == "computed-zero"
+    assert transform("   ", lambda s: len(s), lambda raw: f"blank:{len(raw or '')}") == "blank:3"
+    assert transform(None, double, int) is int
+
+    # Non-callable callback rejected even when value is blank
+    bad_cb: Any = "not-callable"
+    with pytest.raises(TypeError, match="callable"):
+        transform(None, bad_cb)
+
+    # Sync transform rejects awaitables without leaving unawaited coroutine warnings
+    async def async_cb(v: int) -> int:
+        return v * 2
+
+    async def async_default() -> str:
+        return "async-default"
+
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        with pytest.raises(TypeError, match="atransform"):
+            transform(5, async_cb)
+        with pytest.raises(TypeError, match="atransform"):
+            transform(None, double, async_default)
+    assert not [w for w in recorded if issubclass(w.category, RuntimeWarning)]
+
+
+@pytest.mark.asyncio
+async def test_atransform_async_and_sync_callbacks() -> None:
+    async def async_double(v: int) -> int:
+        return v * 2
+
+    async def async_default_zero() -> str:
+        return "async-zero"
+
+    async def async_default_one(raw: str | None) -> str:
+        return f"async:{raw!r}"
+
+    assert await atransform(5, async_double) == 10
+    assert await atransform(5, lambda v: v + 1) == 6
+    assert await atransform(None, async_double) is None
+    assert await atransform(None, async_double, "fallback") == "fallback"
+    assert await atransform(None, async_double, lambda: "sync-default") == "sync-default"
+    assert await atransform(None, async_double, async_default_zero) == "async-zero"
+    assert await atransform("", lambda s: len(s), async_default_one) == "async:''"
+    assert await atransform(None, async_double, str) is str
+
+    bad_cb: Any = 42
+    with pytest.raises(TypeError, match="callable"):
+        await atransform(5, bad_cb)
+
+    # Callback returning None for non-blank input returns None (not default),
+    # and callback / default exceptions propagate in both sync & async transform
+    for non_blank in (0.0, Decimal(0), [None], b"\x00", _SizedBox(1)):
+        assert transform(non_blank, lambda _v: "hit", "fallback") == "hit"
+    for extra_blank in ("\t\n", _SizedBox(0)):
+        assert transform(extra_blank, lambda _v: "hit", "fallback") == "fallback"
+
+    assert transform(5, lambda _v: None, "fallback") is None
+
+    async def _async_none(_v: int) -> None:
+        return None
+
+    assert await atransform(5, _async_none, "fallback") is None
+
+    with pytest.raises(ValueError, match="cb boom"):
+        transform(5, lambda _v: (_ for _ in ()).throw(ValueError("cb boom")), "fallback")
+    _maybe_int: int | None = None
+    with pytest.raises(RuntimeError, match="def boom"):
+        transform(_maybe_int, lambda v: v, lambda: (_ for _ in ()).throw(RuntimeError("def boom")))
+
+    async def _async_boom(_v: int) -> int:
+        raise LookupError("async cb boom")
+
+    async def _async_def_boom() -> str:
+        raise KeyError("async def boom")
+
+    with pytest.raises(LookupError, match="async cb boom"):
+        await atransform(5, _async_boom, "fallback")
+    with pytest.raises(KeyError, match="async def boom"):
+        await atransform(None, _async_boom, _async_def_boom)

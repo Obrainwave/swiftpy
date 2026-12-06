@@ -12,6 +12,7 @@ from typing import Any
 from swiftpy.core.application import Application
 from swiftpy.core.config import ConfigurationError
 from swiftpy.core.container import bind_container
+from swiftpy.support.defer import deferred_scope
 
 logger = logging.getLogger("swiftpy.console")
 
@@ -89,9 +90,11 @@ def run_app_action(
         try:
             if app is not None:
                 with bind_container(app.container):
-                    await action()
+                    async with deferred_scope():
+                        await action()
             else:
-                await action()
+                async with deferred_scope():
+                    await action()
         finally:
             if cleanup is not None:
                 await cleanup()

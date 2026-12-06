@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -687,3 +690,46 @@ def test_v045_helper_export_parity_and_submodules() -> None:
     for name in expected_new:
         assert getattr(top_pkg, name) is getattr(helpers_pkg, name)
         assert getattr(helpers_pkg, name) is getattr(helper_mod, name)
+
+
+def test_v046_helper_export_parity_and_import_cycles() -> None:
+    expected_v046 = {
+        "Benchmark",
+        "DeferredCallback",
+        "Sleep",
+        "SleepFake",
+        "Timebox",
+        "Uri",
+        "View",
+        "ViewEngine",
+        "ViewError",
+        "ViewNotFoundError",
+        "atransform",
+        "defer",
+        "deferred_scope",
+        "transform",
+        "validator",
+        "view",
+    }
+    assert expected_v046.issubset(set(top_level_all))
+    assert expected_v046.issubset(set(helpers_all))
+    assert expected_v046.issubset(set(helper_all))
+    assert set(helpers_all) == set(helper_all)
+
+    for name in expected_v046:
+        assert getattr(top_pkg, name) is getattr(helpers_pkg, name)
+        assert getattr(helpers_pkg, name) is getattr(helper_mod, name)
+
+    for snippet in (
+        "import swiftpy.support; import swiftpy.views; import swiftpy.core.application; import swiftpy.helpers.helper",
+        "import swiftpy.core.application; import swiftpy.helpers.helper; import swiftpy.support; import swiftpy.views",
+        "import swiftpy.validation; import swiftpy.mail; import swiftpy.queue.worker; from swiftpy import Uri, Sleep, Timebox, Benchmark, defer, transform, validator, view",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            cwd=os.getcwd(),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0

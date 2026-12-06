@@ -19,6 +19,7 @@ from swiftpy.core.config import env
 from swiftpy.database.pool import DatabasePool
 from swiftpy.database.seeder import Seeder
 from swiftpy.database.transaction import db
+from swiftpy.support.defer import deferred_scope
 from swiftpy.support.strings import snake_case
 
 
@@ -234,11 +235,12 @@ class SeedCommand:
             seeder = seeder_cls()
 
             start_time = time.perf_counter()
-            if getattr(args, "no_transaction", False):
-                await seeder.run()
-            else:
-                async with db.transaction():
+            async with deferred_scope():
+                if getattr(args, "no_transaction", False):
                     await seeder.run()
+                else:
+                    async with db.transaction():
+                        await seeder.run()
             elapsed = time.perf_counter() - start_time
 
             print(f"{_paint('Seeded:', '32')} {seeder_cls.__name__} ({elapsed:.2f}s)")

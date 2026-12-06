@@ -21,6 +21,7 @@ from swiftpy.mail.exceptions import (
 from swiftpy.mail.mailable import Mailable
 from swiftpy.mail.manager import MailManager
 from swiftpy.queue.job import Job, is_trusted_class_path, parse_class_path
+from swiftpy.views.engine import ViewError
 
 logger = logging.getLogger("swiftpy.mail.queue")
 
@@ -259,6 +260,7 @@ class SendQueuedMailableJob(Job):
             MailValidationError,
             MailAuthenticationError,
             MailConfigurationError,
+            ViewError,
         ):
             # Permanent error: exhaust retries so QueueWorker sends the job to DLQ instead of looping
             logger.exception(

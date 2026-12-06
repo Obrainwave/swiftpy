@@ -1,21 +1,26 @@
-# Helpers & Support Utilities (`Arr`, `Number`, Path/URL, Flow, Value, Date & Crypt Helpers)
+# Helpers & Support Utilities (`Arr`, `Number`, Path/URL, Flow, Value, Date, View, Benchmark, Defer, Sleep, Timebox, Uri & Crypt Helpers)
 
 ## Introduction
 
-SwiftPY ships with a lightweight utility suite covering nested dictionaries/lists (`Arr`), locale-aware numbers/currencies (`Number`), filesystem paths, URL/redirect generation, flow control (`abort_if`, `throw_if`, `retry`, `@once`), value/date/request helpers (`blank`, `filled`, `literal`, `tap`, `atap`, `now`, `today`, `request`, `app`), debugging (`dump`, `dd`), encryption (`encrypt`, `decrypt`), strings, and password hashes.
+SwiftPY ships with a lightweight utility suite covering nested dictionaries/lists (`Arr`), locale-aware numbers/currencies (`Number`), filesystem paths, URL/redirect generation, flow control (`abort_if`, `throw_if`, `retry`, `@once`, `defer`), value/date/request/validation helpers (`blank`, `filled`, `literal`, `tap`, `atap`, `transform`, `atransform`, `now`, `today`, `request`, `app`, `validator`), HTML views (`view`, `View`, `ViewEngine`), benchmarking & timing (`Benchmark`, `Sleep`, `Timebox`), immutable URIs (`Uri`), debugging (`dump`, `dd`), encryption (`encrypt`, `decrypt`), strings, and password hashes.
 
 All primary utilities are exported from `swiftpy.support`, `swiftpy.helpers`, and lazily from top-level `swiftpy`:
 
 ```python
 from swiftpy import (
     Arr,
+    Benchmark,
     Hash,
     Number,
+    Sleep,
+    Timebox,
+    Uri,
     action,
     app_path,
     asset,
     base_path,
     blank,
+    defer,
     encrypt,
     filled,
     isset,
@@ -26,6 +31,9 @@ from swiftpy import (
     retry,
     snake_case,
     tap,
+    transform,
+    validator,
+    view,
 )
 ```
 
@@ -483,7 +491,7 @@ class NumberService:
 ## Value, Object, Date & Request Helpers
 
 ```python
-from swiftpy import atap, blank, filled, literal, now, request, tap, today
+from swiftpy import atap, atransform, blank, filled, literal, now, request, tap, today, transform, validator
 
 # Blank / filled checks (0, 0.0, False are NOT blank; None, whitespace, empty containers ARE blank)
 blank("")          # True
@@ -491,6 +499,17 @@ blank("   ")       # True
 blank(0)           # False
 blank(False)       # False
 filled("SwiftPY")  # True
+
+# Conditional value transformation (uses filled() / blank(); supports callable defaults & async atransform())
+maybe_num: int | None = None
+transform(5, lambda v: v * 2)                                   # 10
+transform(maybe_num, lambda v: v * 2, "The value is blank")     # "The value is blank"
+transform(maybe_num, lambda v: v * 2, lambda: "fallback")       # "fallback"
+# await atransform(user_id, fetch_user, default=None)
+
+# Validator helper (mapping data + rules + optional custom messages; use await validate(req, rules) for Request)
+val = validator({"email": "ada@example.com"}, {"email": "required|email"})
+result = await val.validate()
 
 # Dynamic attribute namespace (compatible with isset())
 obj = literal(name="Joe", languages=["Python", "SQL"])
@@ -555,14 +574,154 @@ Invalid, tampered, truncated, cross-mode (`serialize=False` decrypted with `seri
 
 ---
 
+## HTML Views (`view`, `View`, `ViewEngine`)
+
+Use `view(template, data=None)` to build a lazy HTML view backed by `ViewEngine` (defaulting to `project_root / "views"` or `views.path` / `views.paths` in config). Template names accept dot or slash notation (`"auth.login"` -> `views/auth/login.html`) plus optional package namespaces (`"admin::dashboard"` registered via `engine.add_namespace("admin", path)`):
+
+```python
+from swiftpy import Application, View, view
+
+app = Application()
+
+@app.get("/login")
+async def login_page() -> View:
+    return (
+        view("auth.login", {"app_name": "SwiftPY"})
+        .with_data("title", "Sign In")
+        .with_status(200)
+        .with_headers({"X-Frame-Options": "DENY"})
+    )
+
+# Render explicitly to HTML or convert to Response:
+# html = await view("auth.login", {"title": "Sign In"}).render()
+# response = await view("auth.login").to_response()
+```
+
+When `jinja2` is installed (optional extra: `uv add "swiftpy-framework[views]"` / `pip install "swiftpy-framework[views]"`), `ViewEngine` renders templates inside `jinja2.sandbox.SandboxedEnvironment` with HTML/XML autoescaping, `enable_async=True`, `auto_reload` tied to `Application.debug` / `app.debug` (caching loaded templates and preloading static `{% extends %}`/`{% include %}` references off-loop when `auto_reload` is false), symlink-confined loaders, `finalize` parity (`None` -> `""`) and recursive rejection of callables and default `object` reprs (including inside containers), and conversion of Jinja2 syntax/missing-include/runtime exceptions into `ViewError` / `ViewNotFoundError` (top-level missing variables render `""`, whereas attribute access on an undefined variable raises `ViewError`). Without `jinja2`, SwiftPY's built-in fallback renderer **fails closed** with `ViewError` on control tags (`{% %}`), comments (`{# #}`), unclosed tags, malformed dotted paths, non-path expressions, or non-scalar values, supporting only `{{ nested.var }}` scalar/`None` substitution with HTML/quote escaping and private/dunder `_attr` and path-escape guards. When rendering `view(...)` inside queued background mailables (`QueueWorker`), configure `views.path` in application config or pass an explicit `engine` if custom view roots/namespaces are needed outside the HTTP container.
+
+---
+
+## Benchmarking & Post-Response Deferred Execution
+
+### 1. Micro-Benchmarking (`Benchmark`)
+
+Measure **average per-iteration** callback latency in milliseconds (`time.perf_counter_ns()`) across single callables, named scenario mappings, or sequences — note that multi-iteration calls report mean per-iteration milliseconds, not total cumulative duration. Use `measure_async()` / `value_async()` / `dd_async()` for `async def` callbacks (such as ORM queries); `Benchmark.dd()` / `Benchmark.dd_async()` format durations (`"0.500 ms"`) and delegate to `dd()`:
+
+```python
+from swiftpy import Benchmark
+
+ms = Benchmark.measure(lambda: sum(range(1000)), iterations=10)
+scenarios = await Benchmark.measure_async({
+    "Scenario 1": lambda: User.count(),
+    "Scenario 2": lambda: User.all(),
+})
+count, duration_ms = await Benchmark.value_async(lambda: User.count())
+
+# Dumps formatted milliseconds to stderr and raises DumpAndDie:
+# await Benchmark.dd_async(lambda: User.count(), iterations=10)
+```
+
+### 2. Deferred Callbacks (`defer`, `deferred_scope`)
+
+Register lightweight sync or async zero-argument work via `defer(callback, *, name=None, always=False, timeout=None)` inside an HTTP request, `QueueWorker` job, async CLI action, or `async with deferred_scope(timeout=None):`. Deferred callbacks execute in **FIFO registration order** immediately **after** the HTTP response finishes transmitting cleanly without body/disconnect errors and with status `< 400` (while the request container and request-scoped bindings remain bound until post-response flush finishes); `.always()` callbacks also execute on 4xx/5xx/exceptions, inner nested `deferred_scope()` blocks flush immediately on exit rather than transferring to parents, and on `asyncio.CancelledError` neither normal nor `.always()` callbacks execute:
+
+```python
+from swiftpy import defer
+
+@app.post("/orders")
+async def create_order() -> dict[str, str]:
+    order_id = "ord_123"
+    defer(lambda: metrics.report_order(order_id))
+    defer(lambda: audit.record(order_id), name="order-audit").always()
+    return {"order_id": order_id}
+```
+
+> **Guidance:** `defer()` keeps the ASGI connection open briefly after sending the response while callbacks finish (and child tasks created with `asyncio.create_task()` cannot write into the parent request's queue). Use `dispatch()` / `QueueDispatcher` for long-running background jobs.
+
+---
+
+## Non-Blocking Sleep, `Timebox` & `Uri`
+
+### 1. Async `Sleep` & `Sleep.fake()`
+
+`Sleep` is non-blocking (`asyncio.sleep`) and immutable, using trailing underscores for Python keywords (`for_`, `and_`, `while_`), validating durations up to `timedelta.max`, and computing `Sleep.until()` delays in exact UTC epoch instants across timezones and DST transitions. Call `Sleep.fake()` in tests for `ContextVar`-isolated duration recording without sleeping:
+
+```python
+from datetime import timedelta
+from swiftpy import Sleep, now
+
+await Sleep.for_(1).second()
+await Sleep.for_(500).milliseconds()
+await Sleep.for_(5000).microseconds()
+await Sleep.for_(1).second().and_(10).milliseconds()
+await Sleep.until(now() + timedelta(seconds=5))
+result = await Sleep.for_(1).second().then(lambda: 1 + 1)
+await Sleep.for_(1).second().while_(lambda: should_keep_sleeping())
+await Sleep.sleep(2)
+await Sleep.usleep(5000)
+
+with Sleep.fake() as fake:
+    await Sleep.for_(1).second()
+    fake.assert_slept(timedelta(seconds=1), times=1)
+```
+
+### 2. Constant-Time Mitigation (`Timebox`)
+
+`Timebox` ensures a sync or async callback (receiving the `Timebox` handle whenever it accepts a positional parameter such as `(box: Timebox)`, `(box=None)`, or `(*args)`, or called with zero arguments `()`) consumes at least `microseconds` microseconds (`0..86_400_000_000`, `time.perf_counter_ns()`), continuing to wait the remaining delay even when an `Exception` is raised (`asyncio.CancelledError` propagates immediately):
+
+> **Security Note:** `Timebox` mitigates coarse application-level timing differences, not hardware or microarchitectural constant-time execution. Pair it with constant-time comparison primitives such as `hmac.compare_digest()` for secrets, tokens, or signatures.
+
+```python
+from swiftpy import Timebox
+
+async def verify_login(box: Timebox) -> bool:
+    if not valid_signature:
+        raise AuthenticationError("Invalid credentials")
+    return True
+
+await Timebox().call(verify_login, microseconds=10_000)
+# Call box.return_early() inside the callback to skip padding on trusted fast paths
+```
+
+### 3. Immutable URI Inspection & Query Manipulation (`Uri`)
+
+`Uri` wraps `urllib.parse` as an immutable value object preserving paths verbatim (no automatic dot-segment or slash normalization), rejecting control characters, URIs over `32,768` characters, and out-of-range ports outside `1..65535`, ignoring empty-key query pairs (`?=x`), preserving repeated keys (`?tag=py&tag=rs` -> `{"tag": ["py", "rs"]}`), decoding contiguous zero-based bracket indices (`?a[0]=x&a[1]=y` -> `{"a": ["x", "y"]}`) vs. sparse/non-contiguous keys as string-keyed dicts (`?a[100]=x` -> `{"a": {"100": "x"}}`), keeping the last value on repeated explicit bracket indexes, rejecting conflicting scalar/nested forms (`?a=1&a[b]=2`) with `ValueError`, and decoding blank values (`?name=`, `?flag`) as `""`:
+
+```python
+from swiftpy import Uri
+
+uri = Uri("https://example.com:8443/users/42?sort=asc&page=1#profile")
+uri.origin()          # "https://example.com:8443"
+uri.scheme()          # "https"
+uri.authority()       # "example.com:8443"
+uri.host()            # "example.com"
+uri.port()            # 8443
+uri.path()            # "/users/42"
+uri.path_segments()   # ["users", "42"]
+uri.query()           # "sort=asc&page=1"
+uri.query_params()    # {"sort": "asc", "page": "1"}
+uri.fragment()        # "profile"
+
+# Immutable query builders (every method returns a new Uri)
+updated = (
+    uri.with_query({"sort": "name"})
+    .with_query_if_missing({"page": 1, "limit": 20})
+    .push_onto_query("filter", ["active", "pending"])
+    .without_query(["page"])
+)
+replaced = uri.replace_query({"page": 1})
+```
+
+---
+
 ## Important Defaults & Production Safeguards
 
 1. **Mutation vs. Copy-on-Write:** Only `Arr.set()`, `Arr.forget()`, `Arr.pull()`, and `Arr.push()` mutate inputs in place. All other `Arr` helpers return new containers (`Arr.except_()` uses copy-on-write path cloning so caller nested dicts/lists remain untouched).
-2. **Synchronous Callbacks Only:** All callback-taking `Arr` methods, `@once`, `tap()`, and `retry()`'s `when`/`sleep` callbacks reject `async def` coroutine functions / awaitables with `TypeError` rather than evaluating unawaited coroutine objects as truthy; use `atap()` for async callbacks or async ORM methods.
-3. **Private-Attribute & Lazy-Load Protection:** When `Arr.pluck()` or `Arr.select()` inspects `Model`, `BaseSchema`, or Python object instances, `_`-prefixed and dunder attributes raise `ValueError`, and unloaded ORM relationships return `None` / omitted without triggering `LazyLoadingDisabledError`.
-4. **Cycle & Memory Guards:** `Arr.flatten()` and `Arr.query()` detect circular container references and raise `ValueError`. `Arr.take()` uses `itertools.islice` and bounded `collections.deque` so lazy iterators do not allocate unbounded memory. `dump()` caps depth (`8`) and output (`64 KiB`), and `encrypt()`/`decrypt()` cap payload size (`1 MiB`).
+2. **Synchronous vs. Async Helpers:** Callback-taking `Arr` methods, `@once`, `tap()`, `transform()`, `Benchmark.measure()`, and `retry()`'s `when`/`sleep` callbacks reject awaitables with `TypeError`; use `atap()`, `atransform()`, `Benchmark.measure_async()`, `Sleep`, and `Timebox` in `async def` paths.
+3. **Private-Attribute & Lazy-Load Protection:** When `Arr.pluck()` or `Arr.select()` inspects `Model`, `BaseSchema`, or Python object instances, `_`-prefixed and dunder attributes raise `ValueError`, and unloaded ORM relationships return `None` / omitted without triggering `LazyLoadingDisabledError`. `ViewEngine` likewise blocks traversal, symlink escapes, and `_`/dunder attribute access in templates.
+4. **Cycle, Memory & DoS Guards:** `Arr.flatten()`, `Arr.query()`, and `Uri` detect circular references and raise `ValueError`. `Arr.take()` uses `itertools.islice` and bounded `collections.deque`. `dump()` caps depth (`8`) and output (`64 KiB`), `encrypt()`/`decrypt()` cap payload size (`1 MiB`), `Benchmark` caps `iterations` (`1,000,000`), `defer()` caps callbacks per scope (`1,000`), `Timebox` caps `microseconds` (`86_400_000_000`, 24h), and `Uri` caps URI length (`32,768`, enforced before percent-encoding oversized values), query parameters (`1,000`, enforced early via `parse_qsl(..., max_num_fields=...)` and during encoding), and nesting depth (`8`).
 5. **Non-Cryptographic Randomness:** `Arr.random()` and `Arr.shuffle()` use Python's `random` PRNG (and an isolated `random.Random(seed)` when `seed` is provided so concurrent ASGI tasks never share seed state). Use `encrypt()`/`decrypt()` for authenticated secrets and Python's `secrets` module for random tokens.
-6. **Concurrency-Safe Number Localization & Strict Bounds:** Never call `Number.use_locale()` or `Number.use_currency()` per request on concurrent ASGI workers; use `with Number.with_locale(...):` / `with Number.with_currency(...):` instead. `Number` rejects `bool`, `NaN`, and `Infinity`/`-Infinity` across all numeric inputs and caps precision (`<= 100`), exponents (`abs(exp) <= 1000`), raw locale tag length (`<= 64`), raw currency code length (`<= 16`), and raw parsed string length (`<= 1000`).
+6. **Concurrency-Safe Number Localization, Deferred Queues & Sleep Faking:** Never call `Number.use_locale()` or `Number.use_currency()` per request on concurrent ASGI workers; use `with Number.with_locale(...):` / `with Number.with_currency(...):`. `Sleep.fake()` uses `ContextVar` isolation, `defer()` enforces task-owned `Context` queues (`RuntimeError` outside an active scope), and `Timebox` isolates per-invocation `return_early()` state across concurrent calls and never skips delays due to `Sleep.fake()`.
 7. **Origin Trust & Open Redirects:** `asset()`, `secure_asset()`, `secure_url()`, and `action()` never read client-controlled `Host` headers; set `APP_URL` (and `ASSET_URL` if serving from a CDN) in `.env`, and always allowlist user-supplied redirect destinations before calling `redirect()`.
 
 ---
