@@ -728,4 +728,4 @@ replaced = uri.replace_query({"page": 1})
 
 ## Next Step
 
-Continue to [Core Kernel, Lifecycle, Config & DI Container](2026-11-15-core-application-di-and-config.md) or [Active Record ORM & Relationships](2026-11-15-orm-models-and-relationships.md) to apply these helpers alongside `ModelCollection`, `Request`, and `Config`.
+Continue to [Outbound HTTP Client](2026-11-15-http-client.md), [Core Kernel, Lifecycle, Config & DI Container](2026-11-15-core-application-di-and-config.md), or [Active Record ORM & Relationships](2026-11-15-orm-models-and-relationships.md) to apply these helpers alongside `Http`, `ModelCollection`, `Request`, and `Config`.

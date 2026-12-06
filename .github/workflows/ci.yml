@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py config/ app/ routes/ database/ main.py tests/typing/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py config/ app/ routes/ database/ main.py tests/typing/ tests/http_client/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -111,9 +111,21 @@ jobs:
           import swiftpy.testing
           from swiftpy import (
               Application,
+              BatchInProgressException,
               Benchmark,
+              ConnectionException,
+              FakeSequence,
+              Http,
+              HttpBatch,
+              HttpClientException,
+              HttpFake,
+              HttpPool,
+              HttpRequest,
+              HttpResponse,
               Number,
+              PendingRequest,
               Request,
+              RequestException,
               Sleep,
               Timebox,
               Uri,
@@ -234,6 +246,17 @@ jobs:
               assert await Timebox().call(lambda b: b.return_early(), microseconds=100) is not None
               assert Uri("https://example.com/u").push_onto_query("f", ["a", "b"]).query() == "f=a&f=b"
               assert view("mail.template").name == "mail.template"
+              with Http.fake({"https://smoke.test/*": Http.response({"ok": True})}) as hf:
+                  hr = await Http.get("https://smoke.test/ping")
+                  assert hr.ok() and hr["ok"] is True
+                  hf.assert_sent_count(1)
+                  pool_out = await Http.pool(lambda p: [p.as_("a").get("https://smoke.test/a")], concurrency=1)
+                  assert isinstance(pool_out["a"], HttpResponse) and pool_out["a"].ok()
+                  batch_out = await Http.batch(lambda b: [b.get("https://smoke.test/b")]).send()
+                  assert isinstance(batch_out[0], HttpResponse) and batch_out[0].ok()
+              assert issubclass(RequestException, HttpClientException)
+              assert issubclass(ConnectionException, HttpClientException)
+              assert issubclass(BatchInProgressException, HttpClientException)
 
           asyncio.run(main())
           '
@@ -305,23 +328,35 @@ jobs:
               AuthProxy,
               AuthUser,
               BaseSchema,
+              BatchInProgressException,
               Benchmark,
+              ConnectionException,
               Container,
               DecryptException,
               DeferredCallback,
               DumpAndDie,
               ExtensionsRule,
+              FakeSequence,
               FileRule,
               FormRequest,
               HasMany,
+              Http,
+              HttpBatch,
+              HttpClientException,
+              HttpFake,
+              HttpPool,
+              HttpRequest,
+              HttpResponse,
               ImageRule,
               MimesRule,
               MimeTypesRule,
               Model,
               ModelCollection,
               Number,
+              PendingRequest,
               Pivot,
               Request,
+              RequestException,
               Response,
               Sleep,
               SleepFake,
@@ -519,6 +554,26 @@ jobs:
               _uri = assert_type(Uri("https://example.com/u").push_onto_query("f", ["a"]), Uri)
               _ = (_tr, _atr, _val, _vw, _bm, _bma, _dc, _sl, _tb, ViewEngine, ViewError, ViewNotFoundError)
               return _uri.query()
+
+
+          async def check_http_client_v047_contracts() -> HttpResponse:
+              with Http.fake() as _hf:
+                  assert_type(_hf, HttpFake)
+                  _seq = assert_type(Http.sequence(), FakeSequence)
+                  _pr = assert_type(Http.base_url("https://example.com").with_token("t").accept_json(), PendingRequest)
+                  _hr = assert_type(await _pr.get("/ok"), HttpResponse)
+                  assert_type(_hr.throw(), HttpResponse)
+                  _po = assert_type(
+                      await Http.pool(lambda p: [p.as_("a").get("https://example.com/a")], concurrency=2),
+                      dict[int | str, HttpResponse | HttpClientException],
+                  )
+                  _bt = assert_type(
+                      Http.batch(lambda b: [b.get("https://example.com/b")]).concurrency(2),
+                      HttpBatch,
+                  )
+                  _br = assert_type(await _bt.send(), dict[int | str, HttpResponse | HttpClientException])
+                  _ = (_seq, _po, _br, HttpPool, HttpRequest, RequestException, ConnectionException, BatchInProgressException)
+                  return _hr
 
 
           def check_auth_contracts() -> AuthUser:
