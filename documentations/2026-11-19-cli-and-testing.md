@@ -227,10 +227,11 @@ async def test_insert_is_rolled_back(db_transaction) -> None:
 
 `transactional_test` provides the underlying async context manager if you want explicit transaction rollback blocks inside custom fixtures.
 
-### Subsystem Fakes (`Mail.fake()`, `AIFake`, `VectorStoreFake`)
+### Subsystem Fakes (`Http.fake()`, `Mail.fake()`, `AIFake`, `VectorStoreFake`)
 
 | Fake | Import | Main Assertions & Usage |
 |---|---|---|
+| `Http.fake()` / `HttpFake` | `from swiftpy import Http` | `with Http.fake({"github.com/*": Http.response({"ok": True})}) as fake:` intercepts outbound HTTP calls via `ContextVar` isolation (`Http.sequence()`, `prevent_stray_requests()`, `assert_sent`, `assert_not_sent`, `assert_nothing_sent`, `assert_sent_count`, `reset`). |
 | `Mail.fake()` / `MailFake` | `from swiftpy.mail import Mail` | `fake = Mail.fake()` intercepts outbound emails (`assert_sent`, `assert_not_sent`, `assert_queued`, `assert_nothing_sent`, `reset`); call `Mail.restore()` when finished. |
 | `AIFake` | `from swiftpy.testing import AIFake` | `with AIFake({"gpt-4o-mini": "mocked reply"}) as fake:` (or `embedding_fixtures=[[0.1, 0.2]]`) records LLM/embedding calls and provides `assert_called`, `assert_called_once`, `assert_not_called`, `assert_called_with`, `assert_embedding_called`, `assert_embedding_called_once`, `assert_embedding_not_called`, and `assert_embedding_called_with`. |
 | `VectorStoreFake` | `from swiftpy.testing import VectorStoreFake` | In-memory vector store replacement (`VectorStoreFake(collection_name="docs", dimensions=2)`) with `recorded()`, `assert_called()`, `assert_upserted()`, `assert_searched()`, and `reset()`. |

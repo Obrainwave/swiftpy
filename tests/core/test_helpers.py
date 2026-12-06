@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import os
 import subprocess
 import sys
@@ -724,6 +725,44 @@ def test_v046_helper_export_parity_and_import_cycles() -> None:
         "import swiftpy.support; import swiftpy.views; import swiftpy.core.application; import swiftpy.helpers.helper",
         "import swiftpy.core.application; import swiftpy.helpers.helper; import swiftpy.support; import swiftpy.views",
         "import swiftpy.validation; import swiftpy.mail; import swiftpy.queue.worker; from swiftpy import Uri, Sleep, Timebox, Benchmark, defer, transform, validator, view",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            cwd=os.getcwd(),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0
+
+
+def test_v047_http_client_export_parity_and_import_cycles() -> None:
+    http_client_pkg = importlib.import_module("swiftpy.http.client")
+    expected_v047 = {
+        "BatchInProgressException",
+        "ConnectionException",
+        "FakeSequence",
+        "Http",
+        "HttpBatch",
+        "HttpClientException",
+        "HttpClientManager",
+        "HttpFake",
+        "HttpPool",
+        "HttpRequest",
+        "HttpResponse",
+        "PendingRequest",
+        "RequestException",
+    }
+    assert expected_v047.issubset(set(top_level_all))
+    assert expected_v047.issubset(set(http_client_pkg.__all__))
+
+    for name in expected_v047:
+        assert getattr(top_pkg, name) is getattr(http_client_pkg, name)
+
+    for snippet in (
+        "import swiftpy.http.client; import swiftpy.core.application; import swiftpy.helpers.helper; import swiftpy",
+        "import swiftpy.core.application; import swiftpy.http.client; import swiftpy.support.defer; import swiftpy.support.sleep",
+        "from swiftpy import Http, HttpBatch, HttpPool, HttpRequest, HttpResponse, PendingRequest, RequestException, ConnectionException, BatchInProgressException, HttpFake, FakeSequence",
     ):
         res = subprocess.run(
             [sys.executable, "-c", snippet],

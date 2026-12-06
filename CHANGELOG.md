@@ -4,6 +4,19 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-06
+
+### Added
+- **Outbound HTTP Client (`swiftpy/http/client/`, `swiftpy/http/__init__.py`):**
+  - Added the asynchronous `Http` facade, execution-cloned `PendingRequest` builder, `HttpRequest` immutable-header wrapper with credential redaction, and `HttpResponse` wrapper supporting `head`/`get`/`post`/`put`/`patch`/`delete`/`send()`, body/bytes/`json()` (with `Arr.get` dot notation)/`object()` (`SimpleNamespace`)/`collect()`/`resource()`, direct `res["key"]` indexing, `successful()`/`redirect()`/`failed()`/`client_error()`/`server_error()`, and all 16 HTTP status predicates (`ok()`, `created()`, `accepted()`, `no_content()`, `moved_permanently()`, `found()`, `bad_request()`, `unauthorized()`, `payment_required()`, `forbidden()`, `not_found()`, `request_timeout()`, `conflict()`, `unprocessable_entity()`, `too_many_requests()`, `server_error()`).
+  - Added stdlib RFC 6570 URI template expansion (`with_url_parameters()`), prefix-preserving `base_url()`, `with_query_parameters()` + inline query merging, `as_json()` / `as_form()` / `as_multipart()`, `with_body()`, and `attach()` multipart file uploads (with `asyncio.to_thread()` disk-stream materialization and `aread()` buffering), case-insensitive `with_headers()` / `replace_headers()` / `accept()` / `accept_json()`, `with_basic_auth()`, `with_digest_auth()`, `with_token()`, `timeout()` (30s default) / `connect_timeout()` (10s default), and redacted `Http.dd()` / `Http.dump()`.
+  - Added `retry()` with millisecond fixed/callable/schedule delays (`Sleep.fake()`-compatible), sync/async `when(exc, request)` in-place attempt mutation, and `throw=False`; added `on_error()` / `on_error_async()`, `throw()` / `throw_if()` / `throw_unless()` / `throw_if_status()` / `throw_unless_status()` / `throw_if_server_error()` / `throw_if_client_error()`, and configurable `RequestException` truncation (`truncate_at()`, `dont_truncate()`, `truncate_exceptions_at()`, `dont_truncate_exceptions()`, 120-char default).
+  - Added container-scoped `HttpClientManager` (`FrameworkServiceProvider.register()` / `shutdown()`), additive `"client"` config defaults (`config/http.py` & `swiftpy new`), sync/async `global_request_middleware()` / `global_response_middleware()` / `with_middleware()`, allowlisted `global_options()` / `with_options()` (including `allow_redirects` and redacted `debug`), container-scoped `Http.macro()`, bounded concurrent `Http.pool()` & `Http.batch()` (`before`, `progress`, `then`, `catch`, `finally_`, `concurrency`, `BatchInProgressException`, and post-response `defer()` via `swiftpy.support.defer`), and `ContextVar`-isolated `Http.fake()` / `HttpFake` / `FakeSequence`.
+- **Exports, Typing, Tests, CI & Documentation:** Lazily exported all 13 public HTTP client symbols (`BatchInProgressException`, `ConnectionException`, `FakeSequence`, `Http`, `HttpBatch`, `HttpClientException`, `HttpClientManager`, `HttpFake`, `HttpPool`, `HttpRequest`, `HttpResponse`, `PendingRequest`, `RequestException`) from top-level `swiftpy` and `swiftpy.http.client`; added `tests/http_client/` (9 test modules), `tests/typing/test_v047_http_client_typing.py`, expanded `tests/core/test_helpers.py` and `.github/workflows/ci.yml` Pyrefly/wheel-smoke contracts, added [Outbound HTTP Client Guide](documentations/2026-11-15-http-client.md), and updated testing/quickstart/plan documentation.
+
+### Changed
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` dependency floor (`swiftpy/console/commands/new.py`), `tests/console/test_phase9_cli_remediation.py`, [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [Documentation Plan](docs/2026-11-14_documentation_plan.md), [README.md](README.md), and `uv.lock` to `0.4.7`.
+
 ## [0.4.6] - 2026-12-05
 
 ### Added

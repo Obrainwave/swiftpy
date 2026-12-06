@@ -38,6 +38,7 @@ from swiftpy.database.pool import DatabasePool
 from swiftpy.events.dispatcher import EventDispatcher
 from swiftpy.events.redis_bus import RedisEventBus
 from swiftpy.filesystem.manager import FilesystemManager
+from swiftpy.http.client.manager import HttpClientManager
 from swiftpy.http.client_ip import (
     TrustedProxies,
     extract_trusted_proxies_from_config,
@@ -182,6 +183,14 @@ class FrameworkServiceProvider(ServiceProvider):
                 )
 
             self.container.singleton(ViewEngine, _build_view_engine)
+
+        if not self.container.has(HttpClientManager):
+            self.container.singleton(
+                HttpClientManager,
+                lambda c: HttpClientManager(
+                    config=c.resolve(Config) if c.has(Config) else None
+                ),
+            )
 
         if self.container.has(Config):
             cfg = self.container.resolve(Config)
@@ -372,6 +381,14 @@ class FrameworkServiceProvider(ServiceProvider):
                 await global_ai_pool.aclose()
             except Exception:
                 logger.exception("Error closing global AIHttpPool during shutdown")
+
+        # 4b. Close container-scoped HttpClientManager without disrupting standalone fallback
+        http_manager = self.container.get_singleton(HttpClientManager)
+        if isinstance(http_manager, HttpClientManager):
+            try:
+                await http_manager.aclose()
+            except Exception:
+                logger.exception("Error closing HttpClientManager during shutdown")
 
         # 5. Close DatabasePool
         pool = self.container.get_singleton(DatabasePool)
@@ -756,11 +773,13 @@ class Application:
     def register(self, provider_class: type[ServiceProvider]) -> ServiceProvider:
         """Instantiate and register a service provider."""
         provider = provider_class(self.container)
-        provider.register()
+        with bind_container(self.container):
+            provider.register()
         self._providers.append(provider)
 
         if self._booted:
-            provider.boot()
+            with bind_container(self.container):
+                provider.boot()
 
         return provider
 
@@ -771,8 +790,9 @@ class Application:
         if self._booted:
             return
 
-        for provider in self._providers:
-            provider.boot()
+        with bind_container(self.container):
+            for provider in self._providers:
+                provider.boot()
 
         self._booted = True
         self._compile_routes()
