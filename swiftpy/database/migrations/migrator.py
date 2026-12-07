@@ -4,7 +4,7 @@ import hashlib
 import importlib.util
 import inspect
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -72,15 +72,28 @@ class Migrator:
     def __init__(
         self,
         pool: DatabasePool | None = None,
-        migrations_dir: Path | str | None = None,
+        migrations_dir: Path | str | Sequence[Path | str] | None = None,
         table_name: str = "migrations",
         lock_timeout: float = 300.0,
+        extra_dirs: Sequence[Path | str] | None = None,
     ) -> None:
         self.pool: DatabasePool = pool or get_container().resolve(DatabasePool)
+        dirs: list[Path] = []
         if migrations_dir is None:
-            self.migrations_dir: Path = Path.cwd() / "database" / "migrations"
+            dirs.append(Path.cwd() / "database" / "migrations")
+        elif isinstance(migrations_dir, (str, Path)):
+            dirs.append(Path(migrations_dir))
         else:
-            self.migrations_dir = Path(migrations_dir)
+            dirs.extend(Path(p) for p in migrations_dir)
+        if extra_dirs:
+            for extra in extra_dirs:
+                candidate = Path(extra)
+                if candidate not in dirs:
+                    dirs.append(candidate)
+        if not dirs:
+            dirs.append(Path.cwd() / "database" / "migrations")
+        self.migrations_dir: Path = dirs[0]
+        self.migration_dirs: tuple[Path, ...] = tuple(dict.fromkeys(dirs))
         self.table_name: str = validate_identifier(table_name)
         self.lock_timeout: float = lock_timeout
 
@@ -90,16 +103,27 @@ class Migrator:
         return hashlib.sha256(file.path.read_bytes()).hexdigest()
 
     def get_migration_files(self) -> list[MigrationFile]:
-        """Discover all migration Python files in the migrations directory, sorted by timestamp prefix."""
-        if not self.migrations_dir.exists():
-            return []
-
-        files: list[MigrationFile] = []
-        for p in self.migrations_dir.glob("*.py"):
-            if p.name.startswith(("_", ".")) or p.name == "__init__.py":
+        """Discover all migration Python files across configured directories, sorted by timestamp prefix."""
+        files_by_name: dict[str, MigrationFile] = {}
+        seen_paths: set[Path] = set()
+        for migration_dir in self.migration_dirs:
+            if not migration_dir.exists():
                 continue
-            files.append(MigrationFile(name=p.stem, path=p))
+            for p in migration_dir.glob("*.py"):
+                if p.name.startswith(("_", ".")) or p.name == "__init__.py":
+                    continue
+                resolved = p.resolve()
+                if resolved in seen_paths:
+                    continue
+                seen_paths.add(resolved)
+                if p.stem in files_by_name:
+                    raise RuntimeError(
+                        f"Duplicate migration '{p.stem}' found in '{migration_dir}' and "
+                        f"'{files_by_name[p.stem].path.parent}'."
+                    )
+                files_by_name[p.stem] = MigrationFile(name=p.stem, path=p)
 
+        files = list(files_by_name.values())
         # Natural sort ensures strict timestamp-ordered execution (YYYY_MM_DD_HHMMSS_...)
         files.sort(key=lambda f: f.name)
         return files

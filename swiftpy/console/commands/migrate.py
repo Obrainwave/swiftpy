@@ -174,7 +174,12 @@ class MigrateCommand:
         mig_dir = (
             Path(args.path) if args.path else Path.cwd() / "database" / "migrations"
         )
-        return pool, Migrator(pool=pool, migrations_dir=mig_dir)
+        extra_dirs = (
+            app.package_registry.migration_paths
+            if not args.path and hasattr(app, "package_registry")
+            else None
+        )
+        return pool, Migrator(pool=pool, migrations_dir=mig_dir, extra_dirs=extra_dirs)
 
     @staticmethod
     def handle_migrate(args: argparse.Namespace) -> None:

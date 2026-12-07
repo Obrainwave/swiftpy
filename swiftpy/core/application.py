@@ -5,11 +5,13 @@ import importlib
 import inspect
 import logging
 import math
+import os
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from importlib.util import module_from_spec, spec_from_file_location
+from os import PathLike
 from pathlib import Path
-from typing import Any, Self, TypeVar, overload
+from typing import Any, Literal, Self, TypeVar, overload
 from urllib.parse import urlsplit
 
 from swiftpy.ai.pool import AIHttpPool
@@ -33,11 +35,20 @@ from swiftpy.core.config import Config, ConfigurationError
 from swiftpy.core.container import Container, bind_container, set_container
 from swiftpy.core.context import Context
 from swiftpy.core.exceptions import ExceptionHandler
+from swiftpy.core.packages import (
+    DiscoveredPackage,
+    PackageRegistry,
+    discover_package_manifests,
+    is_running_in_console,
+    load_provider_class,
+    read_dont_discover,
+)
 from swiftpy.core.providers.base import ServiceProvider
 from swiftpy.database.pool import DatabasePool
 from swiftpy.events.dispatcher import EventDispatcher
 from swiftpy.events.redis_bus import RedisEventBus
 from swiftpy.filesystem.manager import FilesystemManager
+from swiftpy.filesystem.paths import PathNormalizer
 from swiftpy.http.client.manager import HttpClientManager
 from swiftpy.http.client_ip import (
     TrustedProxies,
@@ -74,6 +85,7 @@ from swiftpy.support.keys import (
     resolve_configured_app_key,
     validate_signing_key,
 )
+from swiftpy.translation.translator import Translator
 from swiftpy.validation.exceptions import ValidationException
 from swiftpy.validation.form_request import FormRequest, unwrap_form_annotation
 from swiftpy.validation.validator import validate
@@ -185,6 +197,21 @@ class FrameworkServiceProvider(ServiceProvider):
 
             self.container.singleton(ViewEngine, _build_view_engine)
 
+        if not self.container.has(Translator):
+
+            def _build_translator(c: Container) -> Translator:
+                app_inst = c.get_singleton(Application)
+                return Translator(
+                    config=c.resolve(Config) if c.has(Config) else None,
+                    base_path=(
+                        app_inst.project_root
+                        if isinstance(app_inst, Application)
+                        else None
+                    ),
+                )
+
+            self.container.singleton(Translator, _build_translator)
+
         if not self.container.has(HttpClientManager):
             self.container.singleton(
                 HttpClientManager,
@@ -294,6 +321,10 @@ class FrameworkServiceProvider(ServiceProvider):
         )
         if isinstance(log_manager, LogManager):
             await log_manager.astart()
+
+        translator = self.container.get_singleton(Translator)
+        if isinstance(translator, Translator):
+            await translator.apreload()
 
         try:
             if self.container.has(Config) and self.container.has(DatabasePool):
@@ -608,12 +639,16 @@ class Application:
         max_ws_message_size: int | None = None,
         ws_idle_timeout: float | None = None,
         auto_load_request_input: bool = True,
+        auto_discover_packages: bool | None = None,
+        dont_discover: Sequence[str] | None = None,
+        running_in_console: bool | None = None,
         **kwargs: Any,
     ) -> None:
         self.title = title
         self.version = version
         self.debug = debug
         self.auto_load_request_input = auto_load_request_input
+        self._running_in_console_override = running_in_console
         self.project_root: Path | None = (
             Path(project_root).resolve() if project_root is not None else None
         )
@@ -746,12 +781,14 @@ class Application:
 
         # 3. Register core singletons and default scoped bindings into container
         self.websocket_manager = WebSocketManager()
+        self.package_registry = PackageRegistry()
         self.container.instance(Application, self)
         self.container.instance(Container, self.container)
         self.container.instance(Router, self.router)
         self.container.instance(Config, self.config)
         self.container.instance(ExceptionHandler, self.exception_handler)
         self.container.instance(WebSocketManager, self.websocket_manager)
+        self.container.instance(PackageRegistry, self.package_registry)
         self.container.scoped(
             CurrentUser,
             lambda _: CurrentUser(),
@@ -763,6 +800,52 @@ class Application:
         # 5. Register built-in framework lifecycle provider first (starts first, shuts down last)
         self.register(FrameworkServiceProvider)
 
+        # 5b. Auto-discover installed third-party SwiftPY packages via entry points
+        cfg_discover_packages = self.config.get("app.auto_discover_packages")
+        if auto_discover_packages is not None:
+            should_discover_packages = auto_discover_packages
+        elif cfg_discover_packages is not None:
+            if isinstance(cfg_discover_packages, bool):
+                should_discover_packages = cfg_discover_packages
+            elif isinstance(cfg_discover_packages, str):
+                lowered_dp = cfg_discover_packages.strip().lower()
+                if lowered_dp in ("true", "1", "yes", "on"):
+                    should_discover_packages = True
+                elif lowered_dp in ("false", "0", "no", "off", ""):
+                    should_discover_packages = False
+                else:
+                    raise ConfigurationError(
+                        f"Invalid app.auto_discover_packages value {cfg_discover_packages!r}: expected boolean."
+                    )
+            else:
+                raise ConfigurationError(
+                    f"Invalid app.auto_discover_packages value {cfg_discover_packages!r}: expected boolean."
+                )
+        else:
+            should_discover_packages = auto_discover_providers
+        if should_discover_packages:
+            opt_outs = read_dont_discover(
+                self.project_root,
+                self.config,
+                dont_discover,
+            )
+            manifests = discover_package_manifests(
+                project_root=self.project_root,
+                dont_discover=opt_outs,
+            )
+            self.package_registry.set_discovered_packages(manifests)
+            for manifest in manifests:
+                for provider_target in manifest.providers:
+                    pkg_provider = load_provider_class(
+                        provider_target,
+                        base_class=ServiceProvider,
+                        strict=strict_providers,
+                    )
+                    if pkg_provider is not None and not any(
+                        isinstance(p, pkg_provider) for p in self._providers
+                    ):
+                        self.register(pkg_provider)
+
         # 6. Auto-discover and register service providers from app/providers
         if auto_discover_providers:
             discovered = discover_providers(
@@ -771,7 +854,8 @@ class Application:
                 strict=strict_providers,
             )
             for provider_cls in discovered:
-                self.register(provider_cls)
+                if not any(isinstance(p, provider_cls) for p in self._providers):
+                    self.register(provider_cls)
 
         # 7. Register explicitly passed service providers
         if providers:
@@ -779,9 +863,124 @@ class Application:
                 if not any(isinstance(p, provider_cls) for p in self._providers):
                     self.register(provider_cls)
 
+    def running_in_console(self) -> bool:
+        """Return True when executing within the CLI console or explicitly configured."""
+        if self._running_in_console_override is not None:
+            return self._running_in_console_override
+        return is_running_in_console()
+
+    def routes_are_cached(self) -> bool:
+        """Return True when routes are served from a precompiled cache."""
+        return False
+
+    @property
+    def aliases(self) -> dict[str, str]:
+        """Return facade/class aliases discovered from installed SwiftPY packages."""
+        return self.package_registry.aliases
+
+    @overload
+    def resolve_alias[A](
+        self,
+        name: str,
+        expected_type: type[A],
+        *,
+        strict: Literal[True] = True,
+    ) -> A: ...
+
+    @overload
+    def resolve_alias[A](
+        self,
+        name: str,
+        expected_type: type[A],
+        *,
+        strict: bool,
+    ) -> A | None: ...
+
+    @overload
+    def resolve_alias(
+        self,
+        name: str,
+        expected_type: None = None,
+        *,
+        strict: bool = True,
+    ) -> Any: ...
+
+    def resolve_alias(
+        self,
+        name: str,
+        expected_type: type[Any] | None = None,
+        *,
+        strict: bool = True,
+    ) -> Any:
+        """Resolve a registered package alias entry point to its target object."""
+        return self.package_registry.resolve_alias(
+            name,
+            expected_type,
+            strict=strict,
+        )
+
+    @property
+    def discovered_packages(self) -> tuple[DiscoveredPackage, ...]:
+        """Return metadata manifests of discovered third-party packages."""
+        return self.package_registry.discovered_packages
+
+    def _resolve_project_root(self) -> Path:
+        return self.project_root if self.project_root is not None else Path.cwd()
+
+    @staticmethod
+    def _join_app_path(root: Path, path: str | PathLike[str]) -> Path:
+        raw = os.fspath(path)
+        if not isinstance(raw, str):
+            raise TypeError(
+                f"Path helper expected str or PathLike[str], got {type(path).__name__}"
+            )
+        if not raw:
+            return root
+        clean_rel = PathNormalizer.normalize(raw)
+        if not clean_rel:
+            return root
+        return root / clean_rel
+
+    def base_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's project root directory."""
+        return self._join_app_path(self._resolve_project_root(), path)
+
+    def app_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's ``app`` directory."""
+        return self._join_app_path(self._resolve_project_root() / "app", path)
+
+    def config_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's ``config`` directory."""
+        return self._join_app_path(self._resolve_project_root() / "config", path)
+
+    def database_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's ``database`` directory."""
+        return self._join_app_path(self._resolve_project_root() / "database", path)
+
+    def storage_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's ``storage`` directory."""
+        return self._join_app_path(self._resolve_project_root() / "storage", path)
+
+    def public_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's ``public`` directory."""
+        return self._join_app_path(self._resolve_project_root() / "public", path)
+
+    def resource_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's ``resources`` directory."""
+        return self._join_app_path(self._resolve_project_root() / "resources", path)
+
+    def lang_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's ``lang`` directory."""
+        return self._join_app_path(self._resolve_project_root() / "lang", path)
+
+    def views_path(self, path: str | PathLike[str] = "") -> Path:
+        """Return a path inside the application's ``views`` directory."""
+        return self._join_app_path(self._resolve_project_root() / "views", path)
+
     def register(self, provider_class: type[ServiceProvider]) -> ServiceProvider:
         """Instantiate and register a service provider."""
         provider = provider_class(self.container)
+        provider._bind_application(self)
         with bind_container(self.container):
             provider.register()
         self._providers.append(provider)

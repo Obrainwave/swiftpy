@@ -68,10 +68,34 @@ def storage_path(path: str | PathLike[str] = "") -> Path:
     return _join(_project_root() / "storage", path)
 
 
+def public_path(path: str | PathLike[str] = "") -> Path:
+    """Return the fully qualified path to the application's ``public`` directory."""
+    return _join(_project_root() / "public", path)
+
+
+def resource_path(path: str | PathLike[str] = "") -> Path:
+    """Return the fully qualified path to the application's ``resources`` directory."""
+    return _join(_project_root() / "resources", path)
+
+
+def lang_path(path: str | PathLike[str] = "") -> Path:
+    """Return the fully qualified path to the application's ``lang`` directory."""
+    return _join(_project_root() / "lang", path)
+
+
+def views_path(path: str | PathLike[str] = "") -> Path:
+    """Return the fully qualified path to the application's ``views`` directory."""
+    return _join(_project_root() / "views", path)
+
+
 __all__ = [
     "app_path",
     "base_path",
     "config_path",
     "database_path",
+    "lang_path",
+    "public_path",
+    "resource_path",
     "storage_path",
+    "views_path",
 ]

@@ -45,6 +45,10 @@ if TYPE_CHECKING:
         MemoryDriver,
         RedisDriver,
     )
+    from swiftpy.console import (
+        AboutCommand,
+        Command,
+    )
     from swiftpy.core.application import Application
     from swiftpy.core.config import Config
     from swiftpy.core.container import Container
@@ -65,6 +69,10 @@ if TYPE_CHECKING:
         abort,
         abort_if,
         abort_unless,
+    )
+    from swiftpy.core.packages import (
+        DiscoveredPackage,
+        PackageRegistry,
     )
     from swiftpy.core.providers.base import ServiceProvider
     from swiftpy.database import (
@@ -148,15 +156,18 @@ if TYPE_CHECKING:
         event,
         filled,
         isset,
+        lang_path,
         literal,
         mail,
         now,
         once,
         pluralize,
+        public_path,
         queue,
         redirect,
         request,
         resolve,
+        resource_path,
         retry,
         secure_asset,
         secure_url,
@@ -169,6 +180,7 @@ if TYPE_CHECKING:
         to_action,
         today,
         transform,
+        views_path,
         websocket_manager,
         ws_manager,
     )
@@ -257,11 +269,18 @@ if TYPE_CHECKING:
     )
     from swiftpy.support.number import Number
     from swiftpy.testing import (
+        PackageTestCase,
         TestCase,
         TestClient,
         TestResponse,
         db_transaction,
         transactional_test,
+    )
+    from swiftpy.translation import (
+        TranslationError,
+        Translator,
+        atrans,
+        trans,
     )
     from swiftpy.validation import (
         BetweenRule,
@@ -319,6 +338,7 @@ if TYPE_CHECKING:
     )
     from swiftpy.views import (
         View,
+        ViewComponent,
         ViewEngine,
         ViewError,
         ViewNotFoundError,
@@ -334,6 +354,7 @@ if TYPE_CHECKING:
     )
 
 _EXPORT_MAP: dict[str, tuple[str, str]] = {
+    'AboutCommand': ('swiftpy.console', 'AboutCommand'),
     'Agent': ('swiftpy.ai.agents', 'Agent'),
     'AgentMemory': ('swiftpy.ai.agents', 'AgentMemory'),
     'AgentResponse': ('swiftpy.ai.agents', 'AgentResponse'),
@@ -364,6 +385,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'Callback': ('swiftpy.auth', 'Callback'),
     'CircularDependencyError': ('swiftpy.core.container_exceptions', 'CircularDependencyError'),
     'ClientDisconnect': ('swiftpy.core.exceptions', 'ClientDisconnect'),
+    'Command': ('swiftpy.console', 'Command'),
     'Config': ('swiftpy.core.config', 'Config'),
     'ConnectionException': ('swiftpy.http.client', 'ConnectionException'),
     'Container': ('swiftpy.core.container', 'Container'),
@@ -371,6 +393,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'DatabaseError': ('swiftpy.database', 'DatabaseError'),
     'DecryptException': ('swiftpy.support.crypt', 'DecryptException'),
     'DeferredCallback': ('swiftpy.support.defer', 'DeferredCallback'),
+    'DiscoveredPackage': ('swiftpy.core.packages', 'DiscoveredPackage'),
     'DumpAndDie': ('swiftpy.support.debug', 'DumpAndDie'),
     'EmailRule': ('swiftpy.validation', 'EmailRule'),
     'EncodedImageResult': ('swiftpy.images', 'EncodedImageResult'),
@@ -445,6 +468,8 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'NotInRule': ('swiftpy.validation', 'NotInRule'),
     'NullableRule': ('swiftpy.validation', 'NullableRule'),
     'Number': ('swiftpy.support.number', 'Number'),
+    'PackageRegistry': ('swiftpy.core.packages', 'PackageRegistry'),
+    'PackageTestCase': ('swiftpy.testing', 'PackageTestCase'),
     'Paginator': ('swiftpy.database.pagination', 'Paginator'),
     'PathNormalizer': ('swiftpy.filesystem', 'PathNormalizer'),
     'PayloadTooLargeError': ('swiftpy.core.exceptions', 'PayloadTooLargeError'),
@@ -492,6 +517,8 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'Timebox': ('swiftpy.support.timebox', 'Timebox'),
     'TokenBlacklist': ('swiftpy.auth', 'TokenBlacklist'),
     'TooManyRequestsError': ('swiftpy.core.exceptions', 'TooManyRequestsError'),
+    'TranslationError': ('swiftpy.translation', 'TranslationError'),
+    'Translator': ('swiftpy.translation', 'Translator'),
     'UnauthorizedError': ('swiftpy.core.exceptions', 'UnauthorizedError'),
     'UniqueRule': ('swiftpy.validation', 'UniqueRule'),
     'UploadedFile': ('swiftpy.filesystem', 'UploadedFile'),
@@ -506,6 +533,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'ValidatorRule': ('swiftpy.validation', 'ValidatorRule'),
     'Vector': ('swiftpy.database.orm', 'Vector'),
     'View': ('swiftpy.views', 'View'),
+    'ViewComponent': ('swiftpy.views', 'ViewComponent'),
     'ViewEngine': ('swiftpy.views', 'ViewEngine'),
     'ViewError': ('swiftpy.views', 'ViewError'),
     'ViewNotFoundError': ('swiftpy.views', 'ViewNotFoundError'),
@@ -525,6 +553,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'app_path': ('swiftpy.helpers.paths', 'app_path'),
     'asset': ('swiftpy.helpers.urls', 'asset'),
     'atap': ('swiftpy.support.values', 'atap'),
+    'atrans': ('swiftpy.translation', 'atrans'),
     'atransform': ('swiftpy.support.values', 'atransform'),
     'base_path': ('swiftpy.helpers.paths', 'base_path'),
     'between': ('swiftpy.validation', 'between'),
@@ -565,6 +594,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'int_': ('swiftpy.validation', 'int_'),
     'isset': ('swiftpy.helpers.helper', 'isset'),
     'json_response': ('swiftpy.http.response', 'json_response'),
+    'lang_path': ('swiftpy.helpers.paths', 'lang_path'),
     'literal': ('swiftpy.support.values', 'literal'),
     'load_prompt': ('swiftpy.ai.prompts', 'load_prompt'),
     'mail': ('swiftpy.helpers.helper', 'mail'),
@@ -578,6 +608,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'nullable': ('swiftpy.validation', 'nullable'),
     'once': ('swiftpy.support.flow', 'once'),
     'pluralize': ('swiftpy.helpers.helper', 'pluralize'),
+    'public_path': ('swiftpy.helpers.paths', 'public_path'),
     'push': ('swiftpy.queue', 'push'),
     'queue': ('swiftpy.helpers.helper', 'queue'),
     'redirect': ('swiftpy.helpers.urls', 'redirect'),
@@ -587,6 +618,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'require_jwt': ('swiftpy.auth', 'require_jwt'),
     'required': ('swiftpy.validation', 'required'),
     'resolve': ('swiftpy.helpers.helper', 'resolve'),
+    'resource_path': ('swiftpy.helpers.paths', 'resource_path'),
     'retry': ('swiftpy.support.flow', 'retry'),
     'scheduler': ('swiftpy.helpers.helper', 'scheduler'),
     'secure_asset': ('swiftpy.helpers.urls', 'secure_asset'),
@@ -602,6 +634,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'throw_unless': ('swiftpy.support.flow', 'throw_unless'),
     'to_action': ('swiftpy.helpers.urls', 'to_action'),
     'today': ('swiftpy.support.dates', 'today'),
+    'trans': ('swiftpy.translation', 'trans'),
     'transactional_test': ('swiftpy.testing', 'transactional_test'),
     'transform': ('swiftpy.support.values', 'transform'),
     'unauthorized': ('swiftpy.http.response', 'unauthorized'),
@@ -613,6 +646,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     'verify_password': ('swiftpy.support.hashing', 'verify_password'),
     'verify_password_async': ('swiftpy.support.hashing', 'verify_password_async'),
     'view': ('swiftpy.views', 'view'),
+    'views_path': ('swiftpy.helpers.paths', 'views_path'),
     'websocket_manager': ('swiftpy.helpers.helper', 'websocket_manager'),
     'ws_manager': ('swiftpy.helpers.helper', 'ws_manager'),
 }
@@ -637,6 +671,7 @@ _SUBMODULE_EXPORTS: frozenset[str] = frozenset({
     'schemas',
     'support',
     'testing',
+    'translation',
     'validation',
     'views',
     'websockets',
@@ -665,6 +700,7 @@ def __dir__() -> list[str]:
 
 __all__ = [
     'CORS',
+    'AboutCommand',
     'Agent',
     'AgentMemory',
     'AgentResponse',
@@ -694,6 +730,7 @@ __all__ = [
     'Callback',
     'CircularDependencyError',
     'ClientDisconnect',
+    'Command',
     'Config',
     'ConnectionException',
     'Container',
@@ -701,6 +738,7 @@ __all__ = [
     'DatabaseError',
     'DecryptException',
     'DeferredCallback',
+    'DiscoveredPackage',
     'DumpAndDie',
     'EmailRule',
     'EncodedImageResult',
@@ -775,6 +813,8 @@ __all__ = [
     'NotInRule',
     'NullableRule',
     'Number',
+    'PackageRegistry',
+    'PackageTestCase',
     'Paginator',
     'PathNormalizer',
     'PayloadTooLargeError',
@@ -822,6 +862,8 @@ __all__ = [
     'Timebox',
     'TokenBlacklist',
     'TooManyRequestsError',
+    'TranslationError',
+    'Translator',
     'UnauthorizedError',
     'UniqueRule',
     'UploadedFile',
@@ -836,6 +878,7 @@ __all__ = [
     'ValidatorRule',
     'Vector',
     'View',
+    'ViewComponent',
     'ViewEngine',
     'ViewError',
     'ViewNotFoundError',
@@ -855,6 +898,7 @@ __all__ = [
     'app_path',
     'asset',
     'atap',
+    'atrans',
     'atransform',
     'base_path',
     'between',
@@ -895,6 +939,7 @@ __all__ = [
     'int_',
     'isset',
     'json_response',
+    'lang_path',
     'literal',
     'load_prompt',
     'mail',
@@ -908,6 +953,7 @@ __all__ = [
     'nullable',
     'once',
     'pluralize',
+    'public_path',
     'push',
     'queue',
     'redirect',
@@ -917,6 +963,7 @@ __all__ = [
     'require_jwt',
     'required',
     'resolve',
+    'resource_path',
     'retry',
     'scheduler',
     'secure_asset',
@@ -932,6 +979,7 @@ __all__ = [
     'throw_unless',
     'to_action',
     'today',
+    'trans',
     'transactional_test',
     'transform',
     'unauthorized',
@@ -943,6 +991,7 @@ __all__ = [
     'verify_password',
     'verify_password_async',
     'view',
+    'views_path',
     'websocket_manager',
     'ws_manager',
 ]

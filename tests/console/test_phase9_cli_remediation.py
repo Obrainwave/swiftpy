@@ -24,7 +24,7 @@ def test_new_command_templates_hardened(
     assert "pyproject.toml" in dockerfile
 
     pyproject = (app_dir / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"swiftpy-framework>=0.4.8"' in pyproject
+    assert '"swiftpy-framework>=0.4.9"' in pyproject
 
     dockerignore = (app_dir / ".dockerignore").read_text(encoding="utf-8")
     assert "public/storage" in dockerignore
@@ -46,10 +46,14 @@ def test_new_command_templates_hardened(
     assert "\nCORS_ALLOWED_ORIGINS=\n" in env_example
     assert "\nASSET_URL=\n" in env_example
     assert "\nAPP_TIMEZONE=UTC\n" in env_example
+    assert "\nAPP_LOCALE=en\n" in env_example
+    assert "\nAPP_FALLBACK_LOCALE=en\n" in env_example
 
     config_app = (app_dir / "config" / "app.py").read_text(encoding="utf-8")
     assert '"asset_url": env("ASSET_URL", "")' in config_app
     assert '"timezone": env("APP_TIMEZONE", "UTC")' in config_app
+    assert '"locale": env("APP_LOCALE", "en")' in config_app
+    assert '"fallback_locale": env("APP_FALLBACK_LOCALE", "en")' in config_app
 
     welcome_src = (app_dir / "app" / "mail" / "welcome_email.py").read_text(encoding="utf-8")
     assert 'template="mail/template"' in welcome_src

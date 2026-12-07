@@ -18,6 +18,7 @@ uv run swiftpy --help
 | Command | Options & Arguments | Purpose |
 |---|---|---|
 | `swiftpy new <project_name>` | `[--force]` | Creates a complete starter SwiftPY project (`app/`, `config/`, `database/`, `routes/`, `storage/`, `main.py`, `.env`, `.env.example`, `pyproject.toml`, `README.md`). Fails cleanly if directory exists unless `--force` is passed. |
+| `swiftpy package <name>` | `[--vendor] [--module] [--provider] [--with-config] [--with-routes] [--with-views] [--with-translations] [--with-migrations] [--with-assets] [--with-commands] [--with-facade] [--with-all] [-i/--interactive] [--path] [--force]` | Scaffolds a PEP 621 SwiftPY extension package (`pyproject.toml` entry points, `src/`, `ServiceProvider`, `workbench/`, and `PackageTestCase` tests). |
 | `swiftpy start [target]` | `[--host] [--port] [--workers] [--reload] [--env-file] [--access-log/--no-access-log] [--log-level]` | Boots your ASGI application via Uvicorn (defaults target to `main:app`). Always verify worker concurrency and `.env` configuration before using multiple workers. |
 
 ### Scaffolding Generators (`swiftpy make:*`)
@@ -88,6 +89,12 @@ Full option summary:
 
 - `cache:build` (alias `cache build`): `[--app] [--cache-dir]`
 - `cache:clear` (alias `cache clear`): `[--cache-dir]`
+- `optimize`: `[--app] [--cache-dir] [--except]` (caches `config.json`, `prompts.json`, `packages.json` and runs package `ServiceProvider.optimizes()` hooks)
+- `optimize:clear`: `[--app] [--cache-dir] [--except]`
+- `reload`: `[--app]` (runs package `ServiceProvider.reloads()` commands)
+- `about`: `[--app] [--only] [--json]` (displays Environment, Cache, Drivers, Packages, and custom `AboutCommand.add()` sections)
+- `vendor:publish`: `[--app] [--provider] [--tag] [--all] [--existing] [--force] [--list]`
+- `package:discover`: `[--app] [--cache-dir]` (rebuilds `bootstrap/cache/packages.json`)
 - `storage:link` (alias `storage link`): `[--force]`
 - `queue:work`: `[--queue] [--sleep] [--max-jobs] [--stop-when-empty] [--timeout] [--concurrency] [--prefix] [--app]`
 - `queue:failed`: `[--queue] [--limit] [--prefix] [--app]`
@@ -106,6 +113,7 @@ Quick imports:
 ```python
 from swiftpy.testing import (
     AIFake,
+    PackageTestCase,
     TestCase,
     TestClient,
     TestResponse,
@@ -226,6 +234,10 @@ async def test_insert_is_rolled_back(db_transaction) -> None:
 ```
 
 `transactional_test` provides the underlying async context manager if you want explicit transaction rollback blocks inside custom fixtures.
+
+### Package Testing (`PackageTestCase`)
+
+When authoring reusable SwiftPY packages, subclass `PackageTestCase` to boot an isolated test `Application` (`auto_discover_providers=False`, `auto_discover_packages=False`, isolated temporary `project_root`) wired with `get_package_providers()`, `define_environment()`, `define_routes()`, and `self.run_command([...])` (see [Package Development](2026-11-15-package-development.md)).
 
 ### Subsystem Fakes (`Http.fake()`, `Mail.fake()`, `AIFake`, `VectorStoreFake`)
 

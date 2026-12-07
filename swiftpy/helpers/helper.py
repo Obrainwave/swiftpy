@@ -19,7 +19,11 @@ from swiftpy.helpers.paths import (
     base_path,
     config_path,
     database_path,
+    lang_path,
+    public_path,
+    resource_path,
     storage_path,
+    views_path,
 )
 from swiftpy.helpers.urls import (
     UrlGenerationError,
@@ -64,8 +68,15 @@ from swiftpy.support.values import (
     tap,
     transform,
 )
+from swiftpy.translation.translator import (
+    TranslationError,
+    Translator,
+    atrans,
+    trans,
+)
 from swiftpy.validation.form_request import FormRequest
 from swiftpy.validation.validator import validator
+from swiftpy.views.components import ViewComponent
 from swiftpy.views.engine import (
     View,
     ViewEngine,
@@ -442,9 +453,12 @@ __all__ = [
     "Sleep",
     "SleepFake",
     "Timebox",
+    "TranslationError",
+    "Translator",
     "Uri",
     "UrlGenerationError",
     "View",
+    "ViewComponent",
     "ViewEngine",
     "ViewError",
     "ViewNotFoundError",
@@ -456,6 +470,7 @@ __all__ = [
     "app_path",
     "asset",
     "atap",
+    "atrans",
     "atransform",
     "base_path",
     "blank",
@@ -479,15 +494,18 @@ __all__ = [
     "hash_password",
     "hash_password_async",
     "isset",
+    "lang_path",
     "literal",
     "mail",
     "now",
     "once",
     "pluralize",
+    "public_path",
     "queue",
     "redirect",
     "request",
     "resolve",
+    "resource_path",
     "retry",
     "scheduler",
     "secure_asset",
@@ -500,11 +518,13 @@ __all__ = [
     "throw_unless",
     "to_action",
     "today",
+    "trans",
     "transform",
     "validator",
     "verify_password",
     "verify_password_async",
     "view",
+    "views_path",
     "websocket_manager",
     "ws_manager",
 ]
