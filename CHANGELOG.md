@@ -4,6 +4,19 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-06
+
+### Added
+- **Fluent Image Manipulation Subsystem (`swiftpy/images/`, `config/images.py`, `swiftpy/http/request.py`, `swiftpy/filesystem/`):**
+  - Added immutable, async-first `Image` class (`swiftpy.images` & lazy top-level `swiftpy`), `ImageManager` container-scoped singleton (`FrameworkServiceProvider.register()` + `config/images.py` & `swiftpy new`), `ImageDriver` protocol, `PillowImageDriver` (`[images]` optional extra `pillow>=11.3.0`), and isolated `ImageException` hierarchy (`ImageDependencyError`, `ImageSourceError`, `ImageDecodeError`, `ImageFormatError`, `ImageOperationError`, `ImageSecurityError`).
+  - Added image creation from bytes (`from_bytes()`), raw/data-URI Base64 (`from_base64()`), local paths (`from_path()`), remote URLs (`from_url()` via SwiftPY's pooled `Http` client), multipart uploads (`from_upload()`, `await request.image(name)`, `image.file()`), and filesystem disks (`from_storage()`, `Storage.disk(...).image()`, `Storage.image()`).
+  - Added ordered single-encode transformation pipelines (`resize`, `scale`, `cover`, `contain` with hex/CSS/`"transparent"`/`"dominant"`, `crop`, EXIF `orient`, clockwise `rotate`, `blur`, `grayscale`, `sharpen`, `flip_vertically`, `flip_horizontally`), conditional chaining (`when`, `unless`) + `Request.boolean()`, format conversion (`to_webp`, `to_jpg`, `to_jpeg`, `to_png`, `to_gif`, `to_avif`, `to_bmp`), quality clamping (`quality(1..100)`), `optimize()`, exports (`to_bytes`, `to_base64`, `to_data_uri`, `encode`, loop-safe `str(image)`), storage helpers (`store`, `store_as`, `store_publicly`, `store_publicly_as`), and processed metadata (`mime_type`, `extension`, `dimensions`, `width`, `height`, `dominant_color`).
+  - Hardened with pre-decode `max_pixels` (`25_000_000`), `max_dimension` (`16_384`), `max_input_bytes` (`25 MiB`), and `64`-op pipeline caps, non-blocking SSRF private/loopback/metadata/redirect protection on `from_url()`, SVG rejection, EXIF GPS stripping, single-flight source byte loading, and `swiftpy.image` validation helper non-shadowing.
+- **Exports, Typing, Tests, CI & Documentation:** Added `tests/images/` (5 test modules), `tests/typing/test_v048_images_typing.py`, expanded `tests/core/test_helpers.py`, `tests/console/test_new_command.py`, `tests/console/test_phase9_cli_remediation.py`, and `.github/workflows/ci.yml` Pyrefly/wheel-smoke contracts (`dist/*.whl` + `[images]` extra), authored [Fluent Image Manipulation Guide](documentations/2026-11-15-images.md), and updated request/storage/quickstart/plan/README docs.
+
+### Changed
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` dependency floor (`swiftpy/console/commands/new.py`), `tests/console/test_phase9_cli_remediation.py`, [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [Documentation Plan](docs/2026-11-14_documentation_plan.md), [README.md](README.md), and `uv.lock` to `0.4.8`.
+
 ## [0.4.7] - 2026-12-06
 
 ### Added

@@ -57,6 +57,7 @@ from swiftpy.http.response import (
     not_found,
 )
 from swiftpy.http.router import PathParamCoercionError, Route, RouteGroup, Router
+from swiftpy.images.manager import ImageManager
 from swiftpy.logging.manager import LogManager
 from swiftpy.mail.manager import MailManager
 from swiftpy.queue.dispatcher import QueueDispatcher
@@ -188,6 +189,14 @@ class FrameworkServiceProvider(ServiceProvider):
             self.container.singleton(
                 HttpClientManager,
                 lambda c: HttpClientManager(
+                    config=c.resolve(Config) if c.has(Config) else None
+                ),
+            )
+
+        if not self.container.has(ImageManager):
+            self.container.singleton(
+                ImageManager,
+                lambda c: ImageManager(
                     config=c.resolve(Config) if c.has(Config) else None
                 ),
             )
@@ -930,7 +939,10 @@ class Application:
         param_specs = self.router.ensure_route_analyzed(route)
         has_request_param = any(spec.kind == "request" for spec in param_specs)
         has_var_keyword = route.has_var_keyword
-        uses_has_file = has_request_param and _handler_uses_attr(handler, "has_file")
+        uses_sync_multipart_input = has_request_param and (
+            _handler_uses_attr(handler, "has_file")
+            or _handler_uses_attr(handler, "boolean")
+        )
         is_coro = inspect.iscoroutinefunction(handler)
 
         async def dispatched_handler(
@@ -1032,7 +1044,10 @@ class Application:
                     and (
                         body_preloaded_data is not None
                         or _should_auto_load_request_input(request)
-                        or (uses_has_file and _is_multipart_write_request(request))
+                        or (
+                            uses_sync_multipart_input
+                            and _is_multipart_write_request(request)
+                        )
                     )
                 ):
                     if body_preloaded_data is not None:

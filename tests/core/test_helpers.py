@@ -772,3 +772,45 @@ def test_v047_http_client_export_parity_and_import_cycles() -> None:
             text=True,
         )
         assert res.returncode == 0
+
+
+def test_v048_images_export_parity_non_shadowing_and_import_cycles() -> None:
+    images_pkg = importlib.import_module("swiftpy.images")
+    expected_v048 = {
+        "EncodedImageResult",
+        "Image",
+        "ImageDecodeError",
+        "ImageDependencyError",
+        "ImageDriver",
+        "ImageException",
+        "ImageFormatError",
+        "ImageManager",
+        "ImageOperationError",
+        "ImageSecurityError",
+        "ImageSourceError",
+        "PillowImageDriver",
+    }
+    assert expected_v048.issubset(set(top_level_all))
+    assert expected_v048.issubset(set(images_pkg.__all__))
+
+    for name in expected_v048:
+        assert getattr(top_pkg, name) is getattr(images_pkg, name)
+
+    # Critical regression guard: `swiftpy.image` remains the validation rule factory
+    validation_pkg = importlib.import_module("swiftpy.validation")
+    assert top_pkg.image is validation_pkg.image
+
+    for snippet in (
+        "import swiftpy.images, swiftpy.filesystem, swiftpy.http.request, swiftpy.core.application, swiftpy; assert swiftpy.image.__module__ == 'swiftpy.validation.rules.file'",
+        "import swiftpy.filesystem, swiftpy.images, swiftpy.http.request, swiftpy.core.application, swiftpy; assert swiftpy.image.__module__ == 'swiftpy.validation.rules.file'",
+        "import swiftpy.http.request, swiftpy.filesystem.disk, swiftpy.images.image, swiftpy.core.application, swiftpy",
+        "from swiftpy.images import Image; import swiftpy; assert swiftpy.image is swiftpy.validation.image",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            cwd=os.getcwd(),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0

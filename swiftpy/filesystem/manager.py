@@ -9,7 +9,17 @@ from swiftpy.filesystem.disk import StorageDisk
 from swiftpy.filesystem.drivers.base import StorageDriver
 from swiftpy.filesystem.drivers.local import LocalStorageDriver
 from swiftpy.filesystem.drivers.s3 import S3StorageDriver
-from swiftpy.filesystem.exceptions import DiskNotFoundError, DriverNotSupportedError
+from swiftpy.filesystem.exceptions import (
+    DiskNotFoundError,
+    DriverNotSupportedError,
+    PathTraversalError,
+)
+from swiftpy.filesystem.paths import PathNormalizer
+from swiftpy.filesystem.visibility import Visibility
+from swiftpy.images._storage_bridge import (
+    FilesystemBridgeTools,
+    register_filesystem_bridge,
+)
 
 
 class FilesystemManager:
@@ -111,7 +121,7 @@ class FilesystemManager:
             ):
                 raw_signing_key = self.config.get("app.key")
             signing_key = (
-                str(raw_signing_key)
+                raw_signing_key
                 if isinstance(raw_signing_key, str)
                 and raw_signing_key.strip()
                 and raw_signing_key.strip().lower() != "none"
@@ -136,3 +146,23 @@ class FilesystemManager:
         for disk_instance in self._disks.values():
             await disk_instance.driver.close()
         self._disks.clear()
+
+
+def _resolve_image_disk(name: str | None = None) -> StorageDisk:
+    return FilesystemManager.get_instance().disk(name)
+
+
+def _ensure_image_bridge_registered() -> None:
+    register_filesystem_bridge(
+        FilesystemBridgeTools(
+            disk_resolver=_resolve_image_disk,
+            normalize_path=PathNormalizer.normalize,
+            generate_name=PathNormalizer.generate_name,
+            public_visibility=Visibility.PUBLIC.value,
+            valid_visibilities=frozenset(v.value for v in Visibility),
+            traversal_error_type=PathTraversalError,
+        )
+    )
+
+
+_ensure_image_bridge_registered()

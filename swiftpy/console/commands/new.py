@@ -264,6 +264,16 @@ OPENAI_API_KEY=
 OPENAI_MODEL=gpt-4o
 ANTHROPIC_API_KEY=
 ANTHROPIC_MODEL=claude-3-5-sonnet-20241022
+
+# Image Processing (optional [images] extra: pillow>=11.3.0)
+IMAGE_DRIVER=pillow
+IMAGE_MAX_PIXELS=25000000
+IMAGE_MAX_DIMENSION=16384
+IMAGE_MAX_INPUT_BYTES=26214400
+IMAGE_DEFAULT_QUALITY=85
+IMAGE_URL_TIMEOUT=15.0
+IMAGE_ALLOW_PRIVATE_URLS=false
+IMAGE_MAX_URL_REDIRECTS=5
 """
 
 MAIN_PY_CONTENT = """from __future__ import annotations
@@ -1483,6 +1493,22 @@ CONFIG: dict[str, Any] = {
 }
 """
 
+CONFIG_IMAGES_CONTENT = """from __future__ import annotations
+
+from swiftpy.helpers.helper import env, env_bool
+
+CONFIG: dict[str, object] = {
+    "driver": env("IMAGE_DRIVER", "pillow"),
+    "max_pixels": env("IMAGE_MAX_PIXELS", "25000000"),
+    "max_dimension": env("IMAGE_MAX_DIMENSION", "16384"),
+    "max_input_bytes": env("IMAGE_MAX_INPUT_BYTES", str(25 * 1024 * 1024)),
+    "default_quality": env("IMAGE_DEFAULT_QUALITY", "85"),
+    "url_timeout": env("IMAGE_URL_TIMEOUT", "15.0"),
+    "allow_private_urls": env_bool("IMAGE_ALLOW_PRIVATE_URLS", False),
+    "max_url_redirects": env("IMAGE_MAX_URL_REDIRECTS", "5"),
+}
+"""
+
 CONFIG_LOGGING_CONTENT = """from __future__ import annotations
 
 from swiftpy.helpers.helper import env
@@ -1760,7 +1786,7 @@ version = "0.1.0"
 description = "A SwiftPY web application"
 requires-python = ">=3.12"
 dependencies = [
-    "swiftpy-framework>=0.4.7",
+    "swiftpy-framework>=0.4.8",
     "uvicorn[standard]>=0.52.4",
     "asyncpg>=0.30.0",
     "redis>=8.1.0",
@@ -1789,7 +1815,7 @@ strict = true
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = ["asyncpg", "asyncpg.*", "aiosmtplib", "aiosmtplib.*", "jinja2", "jinja2.*"]
+module = ["asyncpg", "asyncpg.*", "aiosmtplib", "aiosmtplib.*", "jinja2", "jinja2.*", "PIL", "PIL.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -2059,6 +2085,7 @@ class NewCommand:
             "config/events.py": CONFIG_EVENTS_CONTENT,
             "config/filesystems.py": CONFIG_FILESYSTEMS_CONTENT,
             "config/http.py": CONFIG_HTTP_CONTENT,
+            "config/images.py": CONFIG_IMAGES_CONTENT,
             "config/logging.py": CONFIG_LOGGING_CONTENT,
             "config/mail.py": CONFIG_MAIL_CONTENT,
             "config/queue.py": CONFIG_QUEUE_CONTENT,

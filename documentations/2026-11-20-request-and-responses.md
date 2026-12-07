@@ -75,6 +75,7 @@ Request bodies arrive over the ASGI `receive` channel and are cached on the `Req
 - **`await request.json() -> Any`:** Parses UTF-8 JSON (empty body returns `{}`) and validates JSON nesting depth (`max_json_depth`). Malformed JSON or exceeded depth raises `HttpException(status_code=400)`.
 - **`await request.form() -> FormData`:** Parses `application/x-www-form-urlencoded` and streaming `multipart/form-data` submissions (`fields_list` / `files_list`).
 - **`await request.file(name) -> UploadedFile | None`:** Retrieves the first uploaded file for `name`.
+- **`await request.image(name) -> Image | None`:** Retrieves an uploaded file as a fluent `Image` pipeline (or `None` if absent; requires `swiftpy-framework[images]`). See [Fluent Image Manipulation](2026-11-15-images.md).
 - **`request.has_file(name)`:** Checks whether a non-empty uploaded file with a filename was submitted for field `name`. Inside `Application` routes (with `auto_load_request_input=True`), you can call either `if request.has_file("image"):` synchronously or `if await request.has_file("image"):` asynchronously (`empty` browser file inputs with `filename=""`, text fields, and JSON payloads return `False`).
 - **`await request.files(name=None) -> list[UploadedFile] | dict[str, list[UploadedFile]]`:** Retrieves all uploaded files for `name`, or the full mapping of uploaded files when `name` is `None`.
 
@@ -87,7 +88,7 @@ Why two mechanisms? HTTP bodies arrive asynchronously, yet writing `payload = aw
 - **`await request.input(key=None, default=None)`:** Loads and caches a merged dictionary combining URL `query_params` with the parsed request body (body fields take precedence over query parameters).
   - For `application/json`, `*+json`, or empty `Content-Type` with a non-empty JSON object body: parses JSON and merges top-level keys into the input map. Non-dict JSON payloads (such as `[1, 2, 3]`) leave `_non_dict_payload = True`.
   - For `application/x-www-form-urlencoded` and `multipart/form-data`: parses form fields (`str` for single value, `list[str]` when repeated) and uploaded files (`UploadedFile` or `list[UploadedFile]`).
-- **`request.<field>` (`__getattr__`), `request.get(key, default=None)`, `request.has(key)`, `request.all()`:** Sync accessors reading from loaded input (or `query_params` if the body has not been loaded). Missing attribute keys raise `AttributeError`; use `request.get("field")` or `request.has("field")` when an input field is optional.
+- **`request.<field>` (`__getattr__`), `request.get(key, default=None)`, `request.boolean(key, default=False)`, `request.has(key)`, `request.all()`:** Sync accessors reading from loaded input (plus parsed form/JSON fields or `query_params`). `request.boolean(key, default=False)` parses booleans, numbers, and common strings (`"1"`, `"true"`, `"on"`, `"yes"` vs `"0"`, `"false"`, `"off"`, `"no"`). Missing attribute keys raise `AttributeError`; use `request.get("field")` or `request.has("field")` when an input field is optional.
 
 #### How Auto-Loading Works
 

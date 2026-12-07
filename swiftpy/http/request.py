@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import math
 from collections.abc import (
     AsyncIterator,
     Callable,
@@ -31,6 +32,7 @@ from swiftpy.http.exceptions import (
     HttpException,
     PayloadTooLargeError,
 )
+from swiftpy.images.image import Image
 from swiftpy.validation.validator import ValidatedData
 from swiftpy.validation.validator import validate as _validate_input
 
@@ -629,6 +631,13 @@ class Request:
         form_data = await self.form()
         return form_data.get_file(name)
 
+    async def image(self, name: str) -> Image | None:
+        """Retrieve an uploaded image field as an ``Image`` instance, or ``None`` if absent."""
+        uploaded = await self.file(name)
+        if uploaded is None:
+            return None
+        return Image.from_upload(uploaded)
+
     @overload
     async def files(self, name: str) -> list[UploadedFile]: ...
 
@@ -735,6 +744,60 @@ class Request:
     def has(self, key: str) -> bool:
         """Return True if an input parameter exists in the current request input."""
         return key in self._current_input_mapping()
+
+    def boolean(self, key: str, default: bool = False) -> bool:
+        """
+        Parse an input parameter as a boolean.
+        Checks loaded input, parsed form fields, parsed JSON body, and query parameters.
+        """
+        if not isinstance(key, str):
+            raise TypeError(f"Request.boolean() key must be str, got {type(key).__name__}.")
+        raw: Any = None
+        found = False
+
+        if self._input_loaded:
+            if key in self._input_cache:
+                raw = self._input_cache[key]
+                found = True
+        else:
+            if (
+                self._form is not None
+                and key in self._form.fields_list
+                and self._form.fields_list[key]
+            ):
+                vals = self._form.fields_list[key]
+                raw = vals[-1]
+                found = True
+            elif (
+                self._json_parsed
+                and isinstance(self._json, dict)
+                and key in self._json
+            ):
+                raw = self._json[key]
+                found = True
+            elif key in self.query_params:
+                raw = self.query_params[key]
+                found = True
+
+        if not found or raw is None:
+            return default
+        if isinstance(raw, list):
+            if not raw:
+                return default
+            raw = raw[-1]
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, (int, float)):
+            if not math.isfinite(raw):
+                return default
+            return raw != 0
+        if isinstance(raw, str):
+            lowered = raw.strip().lower()
+            if lowered in {"1", "true", "on", "yes"}:
+                return True
+            if lowered in {"0", "false", "off", "no", ""}:
+                return False
+        return default
 
     def route(self, param: str | None = None, default: Any = None) -> Any:
         """Return a specific matched route path parameter, or all path parameters if omitted."""

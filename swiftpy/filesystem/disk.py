@@ -18,6 +18,7 @@ from swiftpy.filesystem.metadata import FileMetadata
 from swiftpy.filesystem.paths import PathNormalizer
 from swiftpy.filesystem.visibility import Visibility
 from swiftpy.http.response import StreamingResponse
+from swiftpy.images.image import Image
 
 if TYPE_CHECKING:
     from swiftpy.filesystem.uploads.uploaded_file import UploadedFile
@@ -376,3 +377,7 @@ class StorageDisk:
             status_code=200,
             headers=resp_headers,
         )
+
+    def image(self, path: str) -> Image:
+        """Create a lazy ``Image`` instance backed by ``path`` on this storage disk."""
+        return Image.from_disk(self, path)
