@@ -14,6 +14,7 @@ from swiftpy.filesystem.paths import PathNormalizer
 from swiftpy.filesystem.uploads.uploaded_file import UploadedFile
 from swiftpy.filesystem.visibility import Visibility
 from swiftpy.http.response import StreamingResponse
+from swiftpy.images.image import Image
 
 
 class Storage:
@@ -211,6 +212,11 @@ class Storage:
         headers: dict[str, str] | None = None,
     ) -> StreamingResponse:
         return await cls.disk().download(path, name=name, headers=headers)
+
+    @classmethod
+    def image(cls, path: str) -> Image:
+        """Create a lazy ``Image`` instance backed by ``path`` on the default disk."""
+        return cls.disk().image(path)
 
 
 __all__ = [

@@ -44,7 +44,7 @@ def test_new_command_scaffolds_complete_structure(
     assert (app_dir / "prompts" / "summarise.py").is_file()
     assert (app_dir / "prompts" / "classify.py").is_file()
 
-    # 2. Verify all 13 config files exist
+    # 2. Verify all 14 config files exist
     expected_configs = [
         "ai.py",
         "app.py",
@@ -55,6 +55,7 @@ def test_new_command_scaffolds_complete_structure(
         "events.py",
         "filesystems.py",
         "http.py",
+        "images.py",
         "logging.py",
         "mail.py",
         "queue.py",

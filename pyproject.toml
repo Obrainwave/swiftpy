@@ -1,6 +1,7 @@
 [dependency-groups]
 dev = [
     "mypy>=2.3.1",
+    "pillow>=11.3.0",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",
@@ -10,7 +11,7 @@ dev = [
 
 [project]
 name = "swiftpy-framework"
-version = "0.4.7"
+version = "0.4.8"
 description = "SwiftPY is a new generation async-first Python framework purpose built for the modern API and AI economy."
 requires-python = ">=3.12"
 dependencies = [
@@ -20,6 +21,7 @@ dependencies = [
     "bcrypt>=5.0.0",
     "redis>=8.1.0",
     "httpx>=0.27.0",
+    "httpcore>=1.0.0",
 ]
 readme = "README.md"
 license = "MIT"
@@ -47,6 +49,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+images = [
+    "pillow>=11.3.0",
+]
 views = [
     "jinja2>=3.1",
 ]
@@ -66,7 +71,7 @@ module = ["asyncpg"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["aiosmtplib", "aiosmtplib.*", "jinja2", "jinja2.*"]
+module = ["PIL", "PIL.*", "aiosmtplib", "aiosmtplib.*", "jinja2", "jinja2.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

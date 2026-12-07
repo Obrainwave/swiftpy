@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py config/ app/ routes/ database/ main.py tests/typing/ tests/http_client/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py config/ app/ routes/ database/ main.py tests/typing/ tests/images/ tests/http_client/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -122,6 +122,15 @@ jobs:
               HttpPool,
               HttpRequest,
               HttpResponse,
+              Image,
+              ImageDecodeError,
+              ImageDependencyError,
+              ImageException,
+              ImageFormatError,
+              ImageManager,
+              ImageOperationError,
+              ImageSecurityError,
+              ImageSourceError,
               Number,
               PendingRequest,
               Request,
@@ -257,10 +266,36 @@ jobs:
               assert issubclass(RequestException, HttpClientException)
               assert issubclass(ConnectionException, HttpClientException)
               assert issubclass(BatchInProgressException, HttpClientException)
+              assert swiftpy.image.__module__ == "swiftpy.validation.rules.file"
+              lazy_img = Image.from_bytes(b"abc").cover(10, 10).to_webp().quality(80)
+              try:
+                  await lazy_img.to_bytes()
+                  assert False, "Expected ImageDependencyError without [images] extra"
+              except ImageDependencyError:
+                  pass
 
           asyncio.run(main())
           '
                     )
+          WHEEL_PATH=$(ls -t dist/*.whl | head -n 1)
+          uv pip install --python /tmp/swiftpy-wheel-smoke/bin/python "${WHEEL_PATH}[images]"
+          (
+            cd /tmp && /tmp/swiftpy-wheel-smoke/bin/python -c '
+          import asyncio, io
+          from PIL import Image as PILImage
+          from swiftpy import Image
+          buf = io.BytesIO()
+          PILImage.new("RGBA", (20, 10), (255, 0, 0, 255)).save(buf, format="PNG")
+          async def check_img():
+              out = Image.from_bytes(buf.getvalue()).cover(12, 12).to_webp().quality(80)
+              raw = await out.to_bytes()
+              assert len(raw) > 0
+              assert await out.dimensions() == (12, 12)
+              assert await out.mime_type() == "image/webp"
+              assert await out.extension() == "webp"
+          asyncio.run(check_img())
+          '
+          )
           /tmp/swiftpy-wheel-smoke/bin/python -c '
           import pathlib, signal, socket, subprocess, tempfile, time, urllib.request
           with tempfile.TemporaryDirectory() as d:
@@ -347,13 +382,24 @@ jobs:
               HttpPool,
               HttpRequest,
               HttpResponse,
+              Image,
+              ImageDecodeError,
+              ImageDependencyError,
+              ImageDriver,
+              ImageException,
+              ImageFormatError,
+              ImageManager,
+              ImageOperationError,
               ImageRule,
+              ImageSecurityError,
+              ImageSourceError,
               MimesRule,
               MimeTypesRule,
               Model,
               ModelCollection,
               Number,
               PendingRequest,
+              PillowImageDriver,
               Pivot,
               Request,
               RequestException,
@@ -574,6 +620,24 @@ jobs:
                   _br = assert_type(await _bt.send(), dict[int | str, HttpResponse | HttpClientException])
                   _ = (_seq, _po, _br, HttpPool, HttpRequest, RequestException, ConnectionException, BatchInProgressException)
                   return _hr
+
+
+          async def check_images_v048_contracts(request: Request) -> bytes:
+              _img = assert_type(
+                  Image.from_bytes(b"abc")
+                  .cover(20, 20)
+                  .contain(24, 24, "dominant")
+                  .rotate(90)
+                  .grayscale()
+                  .to_webp()
+                  .quality(80),
+                  Image,
+              )
+              _req_img = assert_type(await request.image("avatar"), Image | None)
+              _flag = assert_type(request.boolean("crop"), bool)
+              _drv: ImageDriver = PillowImageDriver()
+              _ = (_req_img, _flag, _drv, ImageManager, ImageException, ImageDependencyError, ImageDecodeError, ImageFormatError, ImageOperationError, ImageSecurityError, ImageSourceError)
+              return assert_type(await _img.to_bytes(), bytes)
 
 
           def check_auth_contracts() -> AuthUser:
