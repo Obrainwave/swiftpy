@@ -15,7 +15,11 @@ from swiftpy import (
     config_path,
     database_path,
     helpers,
+    lang_path,
+    public_path,
+    resource_path,
     storage_path,
+    views_path,
 )
 from swiftpy.core import container as container_module
 from swiftpy.core.container import Container, bind_container
@@ -35,18 +39,30 @@ def test_path_helper_exports_identity() -> None:
     assert config_path is paths_module.config_path
     assert database_path is paths_module.database_path
     assert storage_path is paths_module.storage_path
+    assert public_path is paths_module.public_path
+    assert resource_path is paths_module.resource_path
+    assert lang_path is paths_module.lang_path
+    assert views_path is paths_module.views_path
 
     assert helpers.base_path is paths_module.base_path
     assert helpers.app_path is paths_module.app_path
     assert helpers.config_path is paths_module.config_path
     assert helpers.database_path is paths_module.database_path
     assert helpers.storage_path is paths_module.storage_path
+    assert helpers.public_path is paths_module.public_path
+    assert helpers.resource_path is paths_module.resource_path
+    assert helpers.lang_path is paths_module.lang_path
+    assert helpers.views_path is paths_module.views_path
 
     assert helper_module.base_path is paths_module.base_path
     assert helper_module.app_path is paths_module.app_path
     assert helper_module.config_path is paths_module.config_path
     assert helper_module.database_path is paths_module.database_path
     assert helper_module.storage_path is paths_module.storage_path
+    assert helper_module.public_path is paths_module.public_path
+    assert helper_module.resource_path is paths_module.resource_path
+    assert helper_module.lang_path is paths_module.lang_path
+    assert helper_module.views_path is paths_module.views_path
 
 
 def test_path_helpers_use_application_project_root(tmp_path: Path) -> None:
@@ -71,6 +87,14 @@ def test_path_helpers_use_application_project_root(tmp_path: Path) -> None:
     )
     assert storage_path() == root / "storage"
     assert storage_path("app/file.txt") == root / "storage" / "app" / "file.txt"
+    assert public_path() == root / "public"
+    assert public_path("vendor/courier") == root / "public" / "vendor" / "courier"
+    assert resource_path() == root / "resources"
+    assert resource_path("views/vendor/courier") == root / "resources" / "views" / "vendor" / "courier"
+    assert lang_path() == root / "lang"
+    assert lang_path("vendor/courier") == root / "lang" / "vendor" / "courier"
+    assert views_path() == root / "views"
+    assert views_path("vendor/courier") == root / "views" / "vendor" / "courier"
 
 
 def test_path_helpers_cwd_fallback_when_no_project_root_or_no_container(

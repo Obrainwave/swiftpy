@@ -8,6 +8,12 @@ from pathlib import Path
 from swiftpy.ai.prompts.loader import PromptLoader
 from swiftpy.console.loader import load_application
 from swiftpy.core.config import Config, ConfigurationError
+from swiftpy.core.packages import (
+    clear_manifest_cache,
+    discover_package_manifests,
+    dump_manifest_cache,
+    read_dont_discover,
+)
 
 
 def _paint(text: str, code: str) -> str:
@@ -95,6 +101,7 @@ class CacheCommand:
         for f in (
             cache_dir / "config.json",
             cache_dir / "prompts.json",
+            cache_dir / "packages.json",
         ):
             if f.is_file():
                 f.unlink()
@@ -136,6 +143,20 @@ class CacheCommand:
             f"  {_paint('✓', '1;32')} Prompt templates precompiled -> {prompts_cache_file}\n"
         )
 
+        # 4. Precompile Package Manifest
+        packages_cache_file = cache_dir / "packages.json"
+        root = app.project_root if app.project_root is not None else Path.cwd()
+        opt_outs = read_dont_discover(root, app.config)
+        manifests = discover_package_manifests(
+            project_root=root,
+            dont_discover=opt_outs,
+            ignore_cache=True,
+        )
+        dump_manifest_cache(manifests, cache_path=packages_cache_file)
+        sys.stdout.write(
+            f"  {_paint('✓', '1;32')} Package manifest precompiled -> {packages_cache_file}\n"
+        )
+
         sys.stdout.write(
             _paint(
                 "✨ Application cache built successfully for production deployment.\n",
@@ -149,9 +170,11 @@ class CacheCommand:
 
         config_file = cache_dir / "config.json"
         prompts_file = cache_dir / "prompts.json"
+        packages_file = cache_dir / "packages.json"
 
         Config.clear_cache(config_file)
         PromptLoader.clear_compiled_cache(prompts_file)
+        clear_manifest_cache(packages_file)
 
         sys.stdout.write(
             _paint(

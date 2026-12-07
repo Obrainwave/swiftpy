@@ -274,10 +274,12 @@ This creates `app/providers/payment_service_provider.py`. Because it lives in `a
 
 A `ServiceProvider` gives you four lifecycle methods:
 
-1. **`register(self) -> None`** *(required, sync)*: Bind services and interfaces into `self.container`. Keep this strictly to container registrations so other providers have finished registering before services are resolved.
-2. **`boot(self) -> None`** *(optional, sync)*: Runs after **all** providers have finished `register()`. Safe place to resolve services, register event listeners, or warm sync state.
+1. **`register(self) -> None`** *(optional, sync)*: Bind services and interfaces into `self.container` (or call `self.merge_config_from()`). Defaults to a no-op if a provider only implements `boot()`. Keep this strictly to container registrations so other providers have finished registering before services are resolved.
+2. **`boot(self) -> None`** *(optional, sync)*: Runs after **all** providers have finished `register()`. Safe place to resolve services, register event listeners, package routes/views/translations/commands (`load_routes_from()`, `load_views_from()`, `load_translations_from()`, `publishes()`, `publishes_migrations()`, `commands()`), or warm sync state.
 3. **`async def startup(self) -> None`** *(optional, async)*: Awaited when the ASGI server starts (`lifespan.startup`). Ideal for opening async connection pools or verifying upstream connections. If any provider fails during `startup()`, already-started providers have their `shutdown()` hooks rolled back automatically.
 4. **`async def shutdown(self) -> None`** *(optional, async)*: Awaited in reverse registration order when the server shuts down (`lifespan.shutdown`).
+
+Inside any `ServiceProvider`, `self.app` accesses the bound `Application` (including `self.app.running_in_console()`, `self.app.config_path()`, `self.app.lang_path()`, `self.app.views_path()`, `self.app.public_path()`, `self.app.database_path()`). Third-party packages are automatically discovered via `[project.entry-points."swiftpy.providers"]` (with opt-out via `[tool.swiftpy] dont-discover`); see the dedicated [Package Development Guide](2026-11-15-package-development.md).
 
 ### Complete Provider Example (External Async Client + Scoped Session)
 

@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py config/ app/ routes/ database/ main.py tests/typing/ tests/images/ tests/http_client/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -110,10 +110,13 @@ jobs:
           import swiftpy
           import swiftpy.testing
           from swiftpy import (
+              AboutCommand,
               Application,
               BatchInProgressException,
               Benchmark,
+              Command,
               ConnectionException,
+              DiscoveredPackage,
               FakeSequence,
               Http,
               HttpBatch,
@@ -132,17 +135,23 @@ jobs:
               ImageSecurityError,
               ImageSourceError,
               Number,
+              PackageRegistry,
+              PackageTestCase,
               PendingRequest,
               Request,
               RequestException,
               Sleep,
               Timebox,
+              TranslationError,
+              Translator,
               Uri,
               View,
+              ViewComponent,
               abort_if,
               abort_unless,
               app_path,
               asset,
+              atrans,
               atransform,
               base_path,
               blank,
@@ -154,11 +163,14 @@ jobs:
               encrypt,
               filled,
               json_response,
+              lang_path,
               literal,
               now,
               once,
+              public_path,
               redirect,
               resolve,
+              resource_path,
               retry,
               secure_asset,
               secure_url,
@@ -167,14 +179,17 @@ jobs:
               throw_if,
               throw_unless,
               today,
+              trans,
               transform,
               validator,
               view,
+              views_path,
           )
           from swiftpy.ai.client import AI, AIClient
           from swiftpy.ai.embeddings import EmbeddingsClient, generate_deterministic_embedding
 
           assert hasattr(swiftpy, "ai")
+          assert hasattr(swiftpy, "translation")
           assert (pathlib.Path(swiftpy.__file__).resolve().parent / "py.typed").is_file()
           app = Application(auto_discover_providers=False)
 
@@ -273,6 +288,20 @@ jobs:
                   assert False, "Expected ImageDependencyError without [images] extra"
               except ImageDependencyError:
                   pass
+              assert trans("hello.world") == "hello.world"
+              assert await atrans("hello.world") == "hello.world"
+              assert isinstance(Translator.get_instance(), Translator)
+              assert app.resolve_alias("MissingAlias", strict=False) is None
+              assert issubclass(PackageTestCase, object)
+              assert hasattr(AboutCommand, "add") and hasattr(AboutCommand, "handle")
+              assert issubclass(Command, object)
+              assert issubclass(ViewComponent, object)
+              assert isinstance(PackageRegistry.get_active(), PackageRegistry)
+              assert all(isinstance(p, DiscoveredPackage) for p in app.discovered_packages)
+              assert lang_path("en").name == "en"
+              assert public_path("assets").name == "assets"
+              assert resource_path("views").name == "views"
+              assert views_path("welcome.html").name == "welcome.html"
 
           asyncio.run(main())
           '
@@ -358,6 +387,7 @@ jobs:
           from typing import Any, assert_type
 
           from swiftpy import (
+              AboutCommand,
               Arr,
               Auth,
               AuthProxy,
@@ -365,10 +395,12 @@ jobs:
               BaseSchema,
               BatchInProgressException,
               Benchmark,
+              Command,
               ConnectionException,
               Container,
               DecryptException,
               DeferredCallback,
+              DiscoveredPackage,
               DumpAndDie,
               ExtensionsRule,
               FakeSequence,
@@ -398,6 +430,8 @@ jobs:
               Model,
               ModelCollection,
               Number,
+              PackageRegistry,
+              PackageTestCase,
               PendingRequest,
               PillowImageDriver,
               Pivot,
@@ -408,6 +442,8 @@ jobs:
               SleepFake,
               SometimesRule,
               Timebox,
+              TranslationError,
+              Translator,
               UniqueRule,
               UploadedFile,
               Uri,
@@ -415,6 +451,7 @@ jobs:
               ValidatedData,
               Validator,
               View,
+              ViewComponent,
               ViewEngine,
               ViewError,
               ViewNotFoundError,
@@ -425,6 +462,7 @@ jobs:
               app_path,
               asset,
               atap,
+              atrans,
               atransform,
               base_path,
               blank,
@@ -439,13 +477,16 @@ jobs:
               file,
               filled,
               image,
+              lang_path,
               literal,
               mimes,
               mimetypes,
               now,
               once,
+              public_path,
               redirect,
               resolve,
+              resource_path,
               retry,
               secure_asset,
               secure_url,
@@ -456,10 +497,12 @@ jobs:
               throw_unless,
               to_action,
               today,
+              trans,
               transform,
               unique,
               validator,
               view,
+              views_path,
           )
           from swiftpy.auth import auth
           from swiftpy.auth_manager import Auth as LegacyAuth
@@ -638,6 +681,34 @@ jobs:
               _drv: ImageDriver = PillowImageDriver()
               _ = (_req_img, _flag, _drv, ImageManager, ImageException, ImageDependencyError, ImageDecodeError, ImageFormatError, ImageOperationError, ImageSecurityError, ImageSourceError)
               return assert_type(await _img.to_bytes(), bytes)
+
+
+          async def check_packages_v049_contracts() -> str:
+              _tr = assert_type(Translator.get_instance(), Translator)
+              _msg = assert_type(trans("messages.hi", {"name": "Ada"}), str)
+              _amsg = assert_type(await atrans("messages.hi", {"name": "Ada"}), str)
+              _reg = assert_type(PackageRegistry.get_active(), PackageRegistry)
+              _p1 = assert_type(lang_path("en"), Path)
+              _p2 = assert_type(public_path("assets"), Path)
+              _p3 = assert_type(resource_path("views"), Path)
+              _p4 = assert_type(views_path("welcome.html"), Path)
+              _tc = PackageTestCase()
+              _ = (
+                  _tr,
+                  _amsg,
+                  _reg,
+                  _p1,
+                  _p2,
+                  _p3,
+                  _p4,
+                  _tc,
+                  AboutCommand,
+                  Command,
+                  DiscoveredPackage,
+                  TranslationError,
+                  ViewComponent,
+              )
+              return _msg
 
 
           def check_auth_contracts() -> AuthUser:

@@ -18,12 +18,19 @@ from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Final, Protocol, Self, overload
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from swiftpy.core.config import Config, ConfigurationError
 from swiftpy.core.container import get_container
 from swiftpy.filesystem.exceptions import PathTraversalError
 from swiftpy.filesystem.paths import PathNormalizer
 from swiftpy.http.response import Response, ResponseHeaders
+from swiftpy.views.components import (
+    ViewComponent,
+    resolve_component_from_namespace,
+    validate_component_alias,
+    validate_module_prefix,
+)
 
 _NAMESPACE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 _VAR_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -82,6 +89,14 @@ _JINJA_SAFE_SCALAR_TYPES: Final[tuple[type, ...]] = (
     *_FALLBACK_SCALAR_TYPES,
     *_JINJA_UNDEFINED_TYPES,
 )
+
+_Markup: type[Any] | None
+try:
+    from markupsafe import Markup as _ImportedMarkup
+
+    _Markup = _ImportedMarkup
+except ImportError:
+    _Markup = None
 
 
 class ViewError(ValueError):
@@ -324,6 +339,55 @@ def _validate_status_code(status_code: object) -> int:
     return status_code
 
 
+_COMPONENT_ACCEPTS_SLOT_CACHE: WeakKeyDictionary[type[ViewComponent], bool] = (
+    WeakKeyDictionary()
+)
+
+
+def _component_accepts_slot(component_cls: type[ViewComponent]) -> bool:
+    cached = _COMPONENT_ACCEPTS_SLOT_CACHE.get(component_cls)
+    if cached is not None:
+        return cached
+    if component_cls.__init__ is object.__init__:
+        accepts = False
+    else:
+        try:
+            sig = inspect.signature(component_cls.__init__)
+            params = sig.parameters
+            accepts = "slot" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts = False
+    try:
+        _COMPONENT_ACCEPTS_SLOT_CACHE[component_cls] = accepts
+    except TypeError:
+        pass
+    return accepts
+
+
+def _instantiate_component(
+    component_cls: type[ViewComponent],
+    props: Mapping[str, Any],
+    *,
+    slot: str = "",
+) -> ViewComponent:
+    for key in props:
+        if not isinstance(key, str) or key.startswith("_"):
+            raise ViewError(
+                f"Invalid component prop name {key!r}: private or non-string props are forbidden."
+            )
+    call_kwargs = dict(props)
+    if _component_accepts_slot(component_cls) and "slot" not in call_kwargs:
+        call_kwargs["slot"] = slot
+    try:
+        return component_cls(**call_kwargs)
+    except TypeError as exc:
+        raise ViewError(
+            f"Failed to instantiate view component '{component_cls.__name__}': {exc}"
+        ) from exc
+
+
 class ViewEngine:
     """
     Asynchronous HTML view resolver and renderer supporting dot/slash template paths,
@@ -384,6 +448,9 @@ class ViewEngine:
         self._jinja_env: Any = None
         self._compiled_cache: dict[str, Any] = {}
         self._fallback_cache: dict[str, str] = {}
+        self._components: dict[str, type[ViewComponent]] = {}
+        self._component_namespaces: dict[str, str] = {}
+        self._autoloaded_components: dict[str, type[ViewComponent] | None] = {}
 
     @property
     def paths(self) -> tuple[Path, ...]:
@@ -415,6 +482,8 @@ class ViewEngine:
         self,
         namespace: str,
         paths: str | PathLike[str] | Sequence[str | PathLike[str]],
+        *,
+        prepend: bool = False,
     ) -> Self:
         """Register or extend a view namespace (e.g. ``'admin'`` for ``'admin::dashboard'``)."""
         ns = _validate_namespace(namespace)
@@ -422,13 +491,76 @@ class ViewEngine:
             paths, anchor=self._anchor, source_label=f"View namespace '{ns}'"
         )
         existing = self._namespaces.setdefault(ns, [])
-        for item in coerced:
-            if item not in existing:
-                existing.append(item)
+        if prepend:
+            for item in reversed(coerced):
+                if item not in existing:
+                    existing.insert(0, item)
+        else:
+            for item in coerced:
+                if item not in existing:
+                    existing.append(item)
         self._jinja_env = None
         self._compiled_cache.clear()
         self._fallback_cache.clear()
         return self
+
+    def component(
+        self,
+        alias: str,
+        component_cls: type[ViewComponent],
+    ) -> Self:
+        """Register a ``ViewComponent`` class under an HTML tag alias (e.g. ``'package-alert'``)."""
+        try:
+            clean_alias = validate_component_alias(alias)
+        except ValueError as exc:
+            raise ViewError(str(exc)) from exc
+        if (
+            not isinstance(component_cls, type)
+            or not issubclass(component_cls, ViewComponent)
+            or component_cls is ViewComponent
+            or inspect.isabstract(component_cls)
+        ):
+            raise TypeError(
+                f"View component '{alias}' must be a concrete ViewComponent subclass."
+            )
+        self._components[clean_alias] = component_cls
+        self._autoloaded_components.pop(clean_alias, None)
+        return self
+
+    def component_namespace(
+        self,
+        module_prefix: str,
+        namespace: str,
+    ) -> Self:
+        """Register a Python package prefix to autoload ``namespace::<component>`` classes."""
+        clean_ns = _validate_namespace(namespace)
+        try:
+            clean_prefix = validate_module_prefix(module_prefix)
+        except ValueError as exc:
+            raise ViewError(str(exc)) from exc
+        self._component_namespaces[clean_ns] = clean_prefix
+        stale_keys = [
+            k for k in self._autoloaded_components if k.startswith(f"{clean_ns}::")
+        ]
+        for key in stale_keys:
+            self._autoloaded_components.pop(key, None)
+        return self
+
+    @property
+    def components(self) -> dict[str, type[ViewComponent]]:
+        """Return explicitly registered ``ViewComponent`` aliases."""
+        return dict(self._components)
+
+    @property
+    def component_namespaces(self) -> dict[str, str]:
+        """Return registered component autoload namespaces mapped to module prefixes."""
+        return dict(self._component_namespaces)
+
+    def clear_caches(self) -> None:
+        """Clear compiled/fallback template caches and autoloaded component cache."""
+        self._compiled_cache.clear()
+        self._fallback_cache.clear()
+        self._autoloaded_components.clear()
 
     def _build_file_loader(
         self,
@@ -486,6 +618,24 @@ class ViewEngine:
             auto_reload=self._auto_reload,
             finalize=_finalize_template_value,
         )
+
+        async def _render_component_global(
+            comp_name: str,
+            props: Mapping[str, Any] | None = None,
+            /,
+            *,
+            slot: str = "",
+            **kwargs: Any,
+        ) -> Any:
+            html_out = await self.render_component(
+                comp_name,
+                props,
+                slot=slot,
+                **kwargs,
+            )
+            return _Markup(html_out) if _Markup is not None else html_out
+
+        created_env.globals["component"] = _render_component_global
         env_ref[0] = created_env
         self._jinja_env = created_env
         return self._jinja_env
@@ -635,6 +785,101 @@ class ViewEngine:
             if not self._auto_reload and len(self._fallback_cache) < _MAX_TEMPLATE_CACHE_SIZE:
                 self._fallback_cache[cache_key] = raw_content
         return _render_fallback_string(raw_content, context)
+
+    async def render_component(
+        self,
+        name: str,
+        props: Mapping[str, Any] | None = None,
+        *,
+        slot: str = "",
+        **kwargs: Any,
+    ) -> str:
+        """
+        Render a registered class-based ``ViewComponent``, an autoloaded namespace component,
+        or an anonymous template component under ``components/`` (or ``<ns>::components.<name>``).
+        """
+        try:
+            clean_name = validate_component_alias(name)
+        except ValueError as exc:
+            raise ViewError(str(exc)) from exc
+
+        if props is not None and not isinstance(props, Mapping):
+            raise TypeError(
+                f"Component props must be a Mapping or None, got {type(props).__name__}."
+            )
+        merged_props: dict[str, Any] = dict(props) if props is not None else {}
+        merged_props.update(kwargs)
+
+        comp_cls: type[ViewComponent] | None = self._components.get(clean_name)
+        if comp_cls is None and "::" in clean_name:
+            if clean_name in self._autoloaded_components:
+                comp_cls = self._autoloaded_components[clean_name]
+            else:
+                ns, comp_path = clean_name.split("::", 1)
+                prefix = self._component_namespaces.get(ns)
+                if prefix is not None:
+                    try:
+                        resolved_cls = await asyncio.to_thread(
+                            resolve_component_from_namespace, prefix, comp_path
+                        )
+                    except ValueError as exc:
+                        raise ViewError(str(exc)) from exc
+                    if len(self._autoloaded_components) >= _MAX_TEMPLATE_CACHE_SIZE:
+                        self._autoloaded_components.clear()
+                    if resolved_cls is not None:
+                        self._autoloaded_components[clean_name] = resolved_cls
+                        comp_cls = resolved_cls
+                    elif not self._auto_reload:
+                        self._autoloaded_components[clean_name] = None
+
+        if comp_cls is not None:
+            effective_slot = (
+                str(merged_props["slot"])
+                if not slot and "slot" in merged_props and merged_props["slot"] is not None
+                else slot
+            )
+            instance = _instantiate_component(
+                comp_cls, merged_props, slot=effective_slot
+            )
+            result = instance.render()
+            if inspect.isawaitable(result):
+                result = await result
+            if isinstance(result, View):
+                view_data: dict[str, Any] = {
+                    **instance.data(),
+                    "slot": effective_slot,
+                    **result.data,
+                }
+                return await self.render(result.name, view_data)
+            if isinstance(result, str):
+                return result
+            raise ViewError(
+                f"ViewComponent '{clean_name}' render() must return View or str, "
+                f"got {type(result).__name__}."
+            )
+
+        for key in merged_props:
+            if not isinstance(key, str) or key.startswith("_"):
+                raise ViewError(
+                    f"Invalid component prop name {key!r}: private or non-string props are forbidden."
+                )
+
+        if "::" in clean_name:
+            ns, comp_path = clean_name.split("::", 1)
+            template_name = f"{ns}::components.{comp_path}"
+        else:
+            template_name = f"components.{clean_name}"
+
+        anon_context = dict(merged_props)
+        if slot:
+            anon_context["slot"] = slot
+        else:
+            anon_context.setdefault("slot", "")
+
+        try:
+            return await self.render(template_name, anon_context)
+        except ViewNotFoundError as exc:
+            raise ViewNotFoundError(f"View component [{name}] not found.") from exc
 
 
 def _resolve_active_view_engine() -> ViewEngine:

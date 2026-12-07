@@ -814,3 +814,58 @@ def test_v048_images_export_parity_non_shadowing_and_import_cycles() -> None:
             text=True,
         )
         assert res.returncode == 0
+
+
+def test_v049_packages_export_parity_and_import_cycles() -> None:
+    expected_v049 = {
+        "AboutCommand",
+        "Command",
+        "DiscoveredPackage",
+        "PackageRegistry",
+        "PackageTestCase",
+        "TranslationError",
+        "Translator",
+        "ViewComponent",
+        "atrans",
+        "lang_path",
+        "public_path",
+        "resource_path",
+        "trans",
+        "views_path",
+    }
+    assert expected_v049.issubset(set(top_level_all))
+
+    translation_pkg = importlib.import_module("swiftpy.translation")
+    views_pkg = importlib.import_module("swiftpy.views")
+    console_pkg = importlib.import_module("swiftpy.console")
+    testing_pkg = importlib.import_module("swiftpy.testing")
+    packages_mod = importlib.import_module("swiftpy.core.packages")
+
+    assert top_pkg.AboutCommand is console_pkg.AboutCommand
+    assert top_pkg.Command is console_pkg.Command
+    assert top_pkg.DiscoveredPackage is packages_mod.DiscoveredPackage
+    assert top_pkg.PackageRegistry is packages_mod.PackageRegistry
+    assert top_pkg.PackageTestCase is testing_pkg.PackageTestCase
+    assert top_pkg.TranslationError is translation_pkg.TranslationError
+    assert top_pkg.Translator is translation_pkg.Translator
+    assert top_pkg.atrans is translation_pkg.atrans
+    assert top_pkg.trans is translation_pkg.trans
+    assert top_pkg.ViewComponent is views_pkg.ViewComponent
+
+    for name in ("TranslationError", "Translator", "atrans", "trans", "lang_path", "public_path", "resource_path", "views_path"):
+        assert getattr(top_pkg, name) is getattr(helpers_pkg, name)
+        assert getattr(helpers_pkg, name) is getattr(helper_mod, name)
+
+    for snippet in (
+        "import swiftpy.core.packages, swiftpy.core.providers.base, swiftpy.core.application, swiftpy.translation, swiftpy.views, swiftpy.console, swiftpy.testing, swiftpy",
+        "import swiftpy.testing, swiftpy.console.cli, swiftpy.translation, swiftpy.views.components, swiftpy.core.application, swiftpy",
+        "from swiftpy import AboutCommand, Command, PackageRegistry, PackageTestCase, Translator, ViewComponent, trans, lang_path, public_path, resource_path, views_path",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            cwd=os.getcwd(),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0

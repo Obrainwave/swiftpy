@@ -140,6 +140,8 @@ APP_DEBUG=false
 APP_URL=http://localhost:8000
 ASSET_URL=
 APP_TIMEZONE=UTC
+APP_LOCALE=en
+APP_FALLBACK_LOCALE=en
 
 # Server (Uvicorn) & HTTP Proxy Trust
 SERVER_HOST=127.0.0.1
@@ -1183,6 +1185,8 @@ CONFIG = {
     "url": env("APP_URL", "http://localhost:8000"),
     "asset_url": env("ASSET_URL", ""),
     "timezone": env("APP_TIMEZONE", "UTC"),
+    "locale": env("APP_LOCALE", "en"),
+    "fallback_locale": env("APP_FALLBACK_LOCALE", "en"),
     "cipher": "AES-256-GCM",
 }
 """
@@ -1786,7 +1790,7 @@ version = "0.1.0"
 description = "A SwiftPY web application"
 requires-python = ">=3.12"
 dependencies = [
-    "swiftpy-framework>=0.4.8",
+    "swiftpy-framework>=0.4.9",
     "uvicorn[standard]>=0.52.4",
     "asyncpg>=0.30.0",
     "redis>=8.1.0",

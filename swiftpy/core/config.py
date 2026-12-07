@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import math
 import os
+import tempfile
 from collections.abc import Mapping
 from contextvars import ContextVar
 from importlib.util import module_from_spec, spec_from_file_location
+from os import PathLike
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,41 @@ _active_env_var: ContextVar[Mapping[str, str] | None] = ContextVar(
 
 class ConfigurationError(ValueError):
     """Raised when configuration values are malformed or invalid."""
+
+
+def _deep_merge_defaults(
+    defaults: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for k, default_val in defaults.items():
+        if k in overrides:
+            override_val = overrides[k]
+            if isinstance(override_val, Mapping) and isinstance(default_val, Mapping):
+                merged[k] = _deep_merge_defaults(default_val, override_val)
+            else:
+                merged[k] = copy.deepcopy(override_val)
+        else:
+            merged[k] = copy.deepcopy(default_val)
+    for k, override_val in overrides.items():
+        if k not in merged:
+            merged[k] = copy.deepcopy(override_val)
+    return merged
+
+
+def _validate_cache_serializable(value: Any, path: str = "") -> None:
+    if callable(value):
+        raise ConfigurationError(
+            f"Configuration key '{path or '<root>'}' contains a callable/closure, "
+            "which cannot be serialized into config cache."
+        )
+    if isinstance(value, dict):
+        for k, v in value.items():
+            next_path = f"{path}.{k}" if path else str(k)
+            _validate_cache_serializable(v, next_path)
+    elif isinstance(value, (list, tuple)):
+        for idx, item in enumerate(value):
+            _validate_cache_serializable(item, f"{path}[{idx}]")
 
 
 def _parse_dotenv(dotenv_path: Path) -> dict[str, str]:
@@ -94,6 +132,13 @@ class Config:
 
     def __init__(self, data: dict[str, Any] | None = None) -> None:
         self._data: dict[str, Any] = copy.deepcopy(data) if data else {}
+        self._is_cached: bool = False
+        self._env_vars: dict[str, str] | None = None
+
+    @property
+    def is_cached(self) -> bool:
+        """Return True when configuration was loaded from serialized cache."""
+        return self._is_cached
 
     @classmethod
     def get_instance(cls) -> Config:
@@ -136,6 +181,7 @@ class Config:
                     cached_data = json.load(f)
                 if isinstance(cached_data, dict):
                     instance = cls(cached_data)
+                    instance._is_cached = True
                     cls._instance = instance
                     return instance
             except Exception as exc:  # noqa: BLE001
@@ -187,8 +233,87 @@ class Config:
         cls._merge_env_variables(data, env_vars)
 
         instance = cls(data)
+        instance._env_vars = dict(env_vars)
         cls._instance = instance
         return instance
+
+    def merge_from_file(
+        self,
+        path: str | PathLike[str],
+        key: str,
+        *,
+        deep: bool = False,
+    ) -> None:
+        """
+        Merge package default configuration from a Python ``CONFIG`` file under ``key``.
+        Existing application keys take precedence. No-ops automatically when config is cached.
+        """
+        if not isinstance(key, str):
+            raise TypeError(f"Config key must be a str, got {type(key).__name__}.")
+        if not key or key != key.strip() or any(not part for part in key.split(".")):
+            raise ConfigurationError(f"Invalid configuration key {key!r}.")
+
+        if self._is_cached:
+            return
+
+        if isinstance(path, (bytes, bytearray, memoryview)):
+            raise TypeError("Config path must be str or PathLike[str], not bytes.")
+        target = Path(os.fspath(path))
+        if not target.is_file() or target.suffix != ".py":
+            raise ConfigurationError(
+                f"Package configuration file '{target}' does not exist or is not a '.py' file."
+            )
+
+        env_vars: Mapping[str, str] = (
+            self._env_vars if self._env_vars is not None else os.environ
+        )
+        path_digest = hashlib.sha256(str(target.resolve()).encode("utf-8")).hexdigest()[:16]
+        mod_name = f"_swiftpy_pkg_config.{target.stem}_{path_digest}"
+        spec = spec_from_file_location(mod_name, target)
+        if spec is None or spec.loader is None:
+            raise ConfigurationError(f"Cannot load configuration file '{target}'.")
+
+        token = _active_env_var.set(env_vars)
+        try:
+            module = module_from_spec(spec)
+            try:
+                spec.loader.exec_module(module)
+            except Exception as exc:
+                raise ConfigurationError(
+                    f"Failed to load configuration file '{target}': {exc}"
+                ) from exc
+        finally:
+            _active_env_var.reset(token)
+
+        if not hasattr(module, "CONFIG") or not isinstance(module.CONFIG, dict):
+            raise ConfigurationError(
+                f"Configuration file '{target}' must define CONFIG as a dict."
+            )
+
+        pkg_cfg: dict[str, Any] = copy.deepcopy(module.CONFIG)
+        if self._env_vars is not None:
+            top_prefix = key.split(".", 1)[0].upper()
+            scoped_env = {
+                k: v
+                for k, v in self._env_vars.items()
+                if k.upper().startswith((f"{top_prefix}_", f"SWIFTPY_{top_prefix}_"))
+            }
+            if scoped_env:
+                staged: dict[str, Any] = {}
+                self._set_in_dict(staged, key, pkg_cfg)
+                self._merge_env_variables(staged, scoped_env)
+                pkg_cfg = self._get_from_dict(staged, key, pkg_cfg)
+
+        existing = self._get_from_dict(self._data, key, _MISSING)
+        if existing is _MISSING:
+            self._set_in_dict(self._data, key, pkg_cfg)
+            return
+        if not isinstance(existing, dict):
+            return
+        if deep:
+            self._set_in_dict(self._data, key, _deep_merge_defaults(pkg_cfg, existing))
+        else:
+            self._set_in_dict(self._data, key, {**pkg_cfg, **existing})
 
     @classmethod
     def _merge_env_variables(
@@ -307,7 +432,8 @@ class Config:
             if isinstance(existing, list):
                 stripped = val.strip()
                 if not stripped:
-                    return []
+                    empty_list: list[object] = []
+                    return empty_list
                 if stripped.startswith("[") and stripped.endswith("]"):
                     try:
                         parsed = json.loads(stripped)
@@ -409,11 +535,32 @@ class Config:
         self,
         cache_path: str | Path = "bootstrap/cache/config.json",
     ) -> Path:
-        """Serialize configuration data to JSON cache for production performance."""
+        """Atomically serialize configuration data to JSON cache with owner-only permissions."""
+        _validate_cache_serializable(self._data)
         target = Path(cache_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        with open(target, "w", encoding="utf-8") as f:
-            json.dump(self._data, f, indent=2, default=str)
+        serialized = json.dumps(self._data, indent=2, default=str)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".config_",
+            suffix=".tmp",
+            dir=str(target.parent),
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(serialized)
+                handle.flush()
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, target)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         return target
 
     @classmethod

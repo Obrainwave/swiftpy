@@ -4,6 +4,30 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-07
+
+### Added
+- **Package Discovery & Manifest Caching (`swiftpy/core/packages.py`, `swiftpy/core/application.py`):**
+  - Added PEP 621 entry-point discovery for `swiftpy.providers` and `swiftpy.aliases` via `importlib.metadata.entry_points()`, `[tool.swiftpy] dont-discover` opt-out (`"*"` wildcard + normalized PEP 503 package name matching), `config/app.py` (`dont_discover`, `auto_discover_packages`), and `Application(..., auto_discover_packages=..., dont_discover=..., running_in_console=...)`.
+  - Added atomic `bootstrap/cache/packages.json` caching (`dump_manifest_cache()`, `clear_manifest_cache()`) with symlink/schema-version guards and corrupt/missing fallback to live discovery, container-bound `PackageRegistry`, `Application.discovered_packages`, `Application.aliases` & typed `Application.resolve_alias()`, and deterministic boot ordering (`FrameworkServiceProvider` -> discovered package providers -> `app/providers` -> app `register`/`boot`).
+- **Service Provider Resource Helpers (`swiftpy/core/providers/base.py`, `swiftpy/core/config.py`, `swiftpy/database/migrations/migrator.py`):**
+  - Made `ServiceProvider.register()` a concrete no-op default with cycle-free `_bind_application()` and `self.app` property access.
+  - Added `merge_config_from()` (deep & shallow merging preserving user overrides, `ContextVar` `.env` settings, and cached-config skip), `Config.is_cached` & callable/closure rejection in `Config.dump_cache()`.
+  - Added `load_routes_from()` (skips when `app.routes_are_cached()`, supports `Router` instances, `register(router)` callables, and relative imports), `load_migrations_from()` + multi-directory `Migrator` support, `load_translations_from()` / `load_json_translations_from()`, `load_views_from()` (checks `<views_dir>/vendor/<ns>`, then `resources/views/vendor/<ns>`, then `<package_views>`), `load_view_components_as()`, `publishes()`, `publishes_migrations()`, `commands()`, `optimizes()`, and `reloads()`.
+- **Localization Subsystem (`swiftpy/translation/`, `swiftpy/helpers/helper.py`, `swiftpy/helpers/paths.py`):**
+  - Added JSON-only `Translator` supporting `lang/<locale>/<group>.json`, flat `lang/<locale>.json`, `lang/vendor/<ns>/<locale>/...` overrides, `fallback_locale`, nested dot keys, `:key`/`:Key`/`:KEY` placeholder capitalization, `ContextVar` copy-on-write `with_locale()`, startup `apreload()`, production zero-`stat` LRU caching (`auto_reload=False`), path-traversal/symlink guards, `trans()` / async `atrans()`, and traversal-safe `public_path()`, `resource_path()`, `lang_path()`, `views_path()`.
+- **View Components (`swiftpy/views/components.py`, `swiftpy/views/engine.py`):**
+  - Added `ViewComponent` base class, `ViewEngine.component()`, `ViewEngine.component_namespace()`, `ViewEngine.render_component()`, `ViewEngine.add_namespace(..., prepend=False)`, anonymous `components/*.html` rendering, and sandbox-safe Jinja2 `{{ component(...) }}` global.
+- **Console Extension, Publishing, Lifecycle Hooks & Package Scaffolding (`swiftpy/console/`):**
+  - Added `Command` ABC (`swiftpy/console/command.py`) and `bind_cli_app()` / `run_cli_command()` project discovery (`swiftpy/console/loader.py`), allowing package providers to register CLI commands discovered from `main.py` / `app`.
+  - Added `swiftpy about` (`AboutCommand`, secret-free with `--only` / `--json`), `swiftpy vendor:publish` (`VendorPublishCommand` with `--provider`, `--tag`, `--force`, `--existing`, `--all`, containment/symlink/`.env` guards, and monotonic UTC migration timestamping), `swiftpy optimize` / `optimize:clear`, `swiftpy reload`, `swiftpy package:discover`, and `swiftpy package <name>` (`hatchling` + `src/<pkg>/` package generator, non-interactive flag-driven default with `-i`/`--interactive`).
+- **Package Testing & Static Typing (`swiftpy/testing/package_test_case.py`):**
+  - Added `PackageTestCase` with isolated `TemporaryDirectory` `project_root`, `get_package_providers()`, `define_environment()`, `define_routes()`, and async `run_command()` harness.
+  - Exported all v0.4.9 public symbols lazily from top-level `swiftpy` (`AboutCommand`, `Command`, `DiscoveredPackage`, `PackageRegistry`, `PackageTestCase`, `TranslationError`, `Translator`, `ViewComponent`, `atrans`, `lang_path`, `public_path`, `resource_path`, `trans`, `views_path`, and `translation` submodule).
+
+### Changed
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` dependency floor (`swiftpy/console/commands/new.py`), `tests/console/test_phase9_cli_remediation.py`, [Documentation Plan](docs/2026-11-14_documentation_plan.md), [README.md](README.md), and documentation guides to `0.4.9`.
+
 ## [0.4.8] - 2026-12-06
 
 ### Added
