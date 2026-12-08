@@ -511,8 +511,11 @@ def test_scaffolded_packaging_and_plain_mypy_config(
     assert "\nJWT_REFRESH_TTL=604800\n" in env_active
     env_example = (app_dir / ".env.example").read_text(encoding="utf-8")
     assert "\nDB_DATABASE=pkg_app\n" in env_example
+    assert "\nCACHE_LIMITER=\n" in env_example
     assert "\nJWT_ACCESS_TTL=3600\n" in env_example
     assert "\nJWT_REFRESH_TTL=604800\n" in env_example
+    cache_cfg = (app_dir / "config" / "cache.py").read_text(encoding="utf-8")
+    assert '"limiter": env("CACHE_LIMITER") or None' in cache_cfg
     auth_cfg = (app_dir / "config" / "auth.py").read_text(encoding="utf-8")
     assert 'env("JWT_ACCESS_TTL", "3600")' in auth_cfg
     assert 'env("JWT_REFRESH_TTL", "604800")' in auth_cfg

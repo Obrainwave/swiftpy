@@ -219,6 +219,10 @@ class LoginThrottle:
                         configured_store = cfg.get("auth.throttle.store", None)
                         if isinstance(configured_store, str) and configured_store.strip():
                             store_name = configured_store.strip()
+                        else:
+                            limiter_store = cfg.get("cache.limiter", None)
+                            if isinstance(limiter_store, str) and limiter_store.strip():
+                                store_name = limiter_store.strip()
                 return cache.driver(store_name)
             except (ConnectionError, TimeoutError, OSError, RedisError) as exc:
                 logger.warning(
@@ -263,13 +267,18 @@ class LoginThrottle:
     async def _driver_increment_generation(self, key: str, ttl: float) -> int:
         driver = self._resolve_driver()
         try:
-            return await driver.increment(key, 1, ttl=ttl)
+            new_gen = await driver.increment(key, 1, ttl=ttl)
+            await driver.set(key, new_gen, ttl=ttl)
+            return new_gen
         except (ConnectionError, TimeoutError, OSError, RedisError) as exc:
             logger.warning(
                 "Cache backend unavailable during generation increment; falling back to memory: %s",
                 exc,
             )
-            return await self._fallback_driver().increment(key, 1, ttl=ttl)
+            fallback = self._fallback_driver()
+            new_gen = await fallback.increment(key, 1, ttl=ttl)
+            await fallback.set(key, new_gen, ttl=ttl)
+            return new_gen
 
     async def _driver_forget(self, key: str) -> bool:
         driver = self._resolve_driver()
@@ -334,7 +343,14 @@ class LoginThrottle:
         except (TypeError, ValueError):
             used = 0
         if locked and used < self.max_attempts:
-            return self.max_attempts
+            used = self.max_attempts
+        cap = self.identifier_max_attempts
+        if cap is not None:
+            id_locked = (
+                await self._remaining_lockout_seconds(self._identifier_key(identifier))
+            ) > 0
+            if id_locked and used < cap:
+                return cap
         return used
 
     async def retries_left(self, identifier: str, ip: str | None = None) -> int:

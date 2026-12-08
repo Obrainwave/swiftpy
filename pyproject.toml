@@ -11,7 +11,7 @@ dev = [
 
 [project]
 name = "swiftpy-framework"
-version = "0.4.9"
+version = "0.5.0"
 description = "SwiftPY is a new generation async-first Python framework purpose built for the modern API and AI economy."
 requires-python = ">=3.12"
 dependencies = [
@@ -96,6 +96,9 @@ asyncio_mode = "auto"
 addopts = "--import-mode=importlib"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+markers = [
+    "redis: integration tests requiring a live Redis server",
+]
 
 [tool.ruff.lint.per-file-ignores]
 "app/models/**/*.py" = ["RUF012"]

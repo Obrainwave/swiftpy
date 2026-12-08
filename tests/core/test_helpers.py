@@ -869,3 +869,32 @@ def test_v049_packages_export_parity_and_import_cycles() -> None:
             text=True,
         )
         assert res.returncode == 0
+
+
+def test_v050_rate_limiter_export_parity_and_import_cycles() -> None:
+    cache_pkg = importlib.import_module("swiftpy.cache")
+    expected_cache_v050 = {"RateLimiter", "RateLimiterFake", "RateLimiterManager"}
+    assert expected_cache_v050.issubset(set(top_level_all))
+    assert expected_cache_v050.issubset(set(cache_pkg.__all__))
+    for name in expected_cache_v050:
+        assert getattr(top_pkg, name) is getattr(cache_pkg, name)
+
+    assert "rate_limiter" in top_level_all
+    assert "rate_limiter" in helpers_all
+    assert "rate_limiter" in helper_all
+    assert top_pkg.rate_limiter is helpers_pkg.rate_limiter
+    assert helpers_pkg.rate_limiter is helper_mod.rate_limiter
+
+    for snippet in (
+        "import swiftpy.cache.rate_limiter, swiftpy.cache, swiftpy.core.application, swiftpy.helpers.helper, swiftpy",
+        "import swiftpy.core.application, swiftpy.helpers.helper, swiftpy.cache.rate_limiter, swiftpy",
+        "from swiftpy import RateLimiter, RateLimiterFake, RateLimiterManager, rate_limiter",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            cwd=os.getcwd(),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0

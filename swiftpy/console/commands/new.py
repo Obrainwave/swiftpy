@@ -178,6 +178,7 @@ REDIS_EVENTS_DB=2
 
 # Cache
 CACHE_DRIVER=redis
+CACHE_LIMITER=
 CACHE_PREFIX=swiftpy_cache:
 CACHE_DEFAULT_TTL=3600
 
@@ -1257,6 +1258,7 @@ from swiftpy.helpers.helper import env
 
 CONFIG = {
     "default": env("CACHE_DRIVER", "redis"),
+    "limiter": env("CACHE_LIMITER") or None,
     "prefix": env("CACHE_PREFIX", "swiftpy_cache:"),
     "default_ttl": int(env("CACHE_DEFAULT_TTL", "3600") or "3600"),
     "stores": {
@@ -1790,7 +1792,7 @@ version = "0.1.0"
 description = "A SwiftPY web application"
 requires-python = ">=3.12"
 dependencies = [
-    "swiftpy-framework>=0.4.9",
+    "swiftpy-framework>=0.5.0",
     "uvicorn[standard]>=0.52.4",
     "asyncpg>=0.30.0",
     "redis>=8.1.0",

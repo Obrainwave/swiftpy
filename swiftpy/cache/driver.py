@@ -4,13 +4,31 @@ import asyncio
 import inspect
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
 logger = logging.getLogger("swiftpy.cache")
 
 _SENTINEL = object()
+
+
+def _coerce_counter_int(value: Any, *, action: str) -> int:
+    """Strictly convert a cached counter value to ``int``, rejecting booleans."""
+    if isinstance(value, bool):
+        raise TypeError(f"Cannot {action} non-numeric cached value of type bool")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError as exc:
+            raise TypeError(
+                f"Cannot {action} non-numeric cached value of type str"
+            ) from exc
+    raise TypeError(
+        f"Cannot {action} non-numeric cached value of type {type(value).__name__}"
+    )
 
 
 class _LockWithRef:
@@ -99,6 +117,18 @@ class CacheDriver(ABC):
             return False
         return await self.set(key, value, ttl)
 
+    def _ensure_lock_state(self) -> tuple[dict[str, _LockWithRef], asyncio.Lock]:
+        """Lazily initialize lock state for subclasses that omit ``super().__init__()``."""
+        locks: dict[str, _LockWithRef] | None = getattr(self, "_remember_locks", None)
+        if locks is None:
+            locks = {}
+            self._remember_locks = locks
+        meta_lock: asyncio.Lock | None = getattr(self, "_meta_lock", None)
+        if meta_lock is None:
+            meta_lock = asyncio.Lock()
+            self._meta_lock = meta_lock
+        return locks, meta_lock
+
     async def increment(
         self, key: str, value: int = 1, ttl: float | None = None
     ) -> int:
@@ -109,13 +139,8 @@ class CacheDriver(ABC):
         """
         current = await self.get(key, _SENTINEL)
         is_new = current is _SENTINEL
-        base = 0 if is_new else current
-        try:
-            new_value = int(base) + value
-        except (ValueError, TypeError):
-            raise TypeError(
-                f"Cannot increment non-numeric cached value of type {type(base).__name__}"
-            )
+        base = 0 if is_new else _coerce_counter_int(current, action="increment")
+        new_value = base + value
         await self.set(key, new_value, ttl if is_new else None)
         return new_value
 
@@ -127,15 +152,103 @@ class CacheDriver(ABC):
         """
         return await self.increment(key, -value, ttl)
 
+    async def ttl(self, key: str) -> float | None:
+        """
+        Return remaining time-to-live in seconds for an expiring cache key, or ``None``
+        if the key does not exist, has expired, has no expiry, or TTL inspection is unsupported.
+        """
+        return None
+
+    async def _atomic_increment_window(
+        self,
+        key: str,
+        amount: int = 1,
+        ttl: float | None = None,
+    ) -> int:
+        """
+        Atomically increment a rate-limiter window counter, initializing or healing
+        its window TTL without altering generic ``increment()`` permanent-key semantics.
+        """
+        return await self.increment(key, value=amount, ttl=ttl)
+
+    async def _atomic_increment_if_below(
+        self,
+        key: str,
+        max_value: int,
+        amount: int = 1,
+        ttl: float | None = None,
+    ) -> tuple[bool, int]:
+        """
+        Atomically increment ``key`` by ``amount`` only if its current numeric count
+        is strictly less than ``max_value``.
+        """
+        async with self._acquire_key_lock(key, raise_on_timeout=True):
+            current = await self.get(key, _SENTINEL)
+            is_new = current is _SENTINEL
+            base = 0 if is_new else _coerce_counter_int(current, action="increment")
+            remaining: float | None = None
+            if not is_new:
+                remaining = await self.ttl(key)
+                if remaining is not None and remaining <= 0.0:
+                    await self.forget(key)
+                    is_new = True
+                    base = 0
+                    remaining = None
+                elif remaining is None and not await self.has(key):
+                    is_new = True
+                    base = 0
+                    remaining = None
+
+            effective_base = max(0, base)
+            if effective_base >= max_value:
+                return False, effective_base
+
+            new_value = effective_base + amount
+            next_ttl = (
+                ttl
+                if (is_new or (remaining is None and ttl is not None and ttl > 0.0))
+                else remaining
+            )
+            await self.set(key, new_value, next_ttl)
+            return True, new_value
+
+    async def _atomic_clamped_decrement(self, key: str, amount: int = 1) -> int:
+        """
+        Atomically decrement ``key`` by ``amount``, clamping at ``0`` and deleting
+        the entry when the counter reaches zero.
+        """
+        async with self._acquire_key_lock(key, raise_on_timeout=True):
+            current = await self.get(key, _SENTINEL)
+            if current is _SENTINEL:
+                return 0
+            base = _coerce_counter_int(current, action="decrement")
+            remaining = await self.ttl(key)
+            if remaining is not None and remaining <= 0.0:
+                await self.forget(key)
+                return 0
+            if remaining is None and not await self.has(key):
+                return 0
+            if base <= amount:
+                await self.forget(key)
+                return 0
+            new_value = base - amount
+            await self.set(key, new_value, remaining)
+            return new_value
+
     @asynccontextmanager
     async def _acquire_key_lock(
-        self, key: str, lock_timeout: float = 10.0
-    ) -> AsyncIterator[bool]:
+        self,
+        key: str,
+        lock_timeout: float = 10.0,
+        *,
+        raise_on_timeout: bool = False,
+    ) -> AsyncGenerator[bool, None]:
         """Acquire an in-process per-key lock with reference-counted cleanup."""
-        async with self._meta_lock:
-            if key not in self._remember_locks:
-                self._remember_locks[key] = _LockWithRef()
-            entry = self._remember_locks[key]
+        locks, meta_lock = self._ensure_lock_state()
+        async with meta_lock:
+            if key not in locks:
+                locks[key] = _LockWithRef()
+            entry = locks[key]
             entry.refs += 1
 
         acquired = False
@@ -153,14 +266,19 @@ class CacheDriver(ABC):
                 except TimeoutError:
                     acquired = False
 
+            if not acquired and raise_on_timeout:
+                raise TimeoutError(
+                    f"Timed out waiting to acquire cache key lock for '{key}'"
+                )
+
             yield acquired
         finally:
             if acquired:
                 entry.lock.release()
-            async with self._meta_lock:
+            async with meta_lock:
                 entry.refs -= 1
                 if entry.refs <= 0:
-                    self._remember_locks.pop(key, None)
+                    locks.pop(key, None)
 
     async def remember(
         self,

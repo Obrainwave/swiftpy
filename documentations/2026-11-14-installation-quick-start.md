@@ -327,7 +327,7 @@ The scaffolded `Dockerfile` reads `[project].dependencies` from your project's `
    name = "my_api"
    version = "0.1.0"
    dependencies = [
-       "swiftpy-framework>=0.4.9",
+       "swiftpy-framework>=0.5.0",
        # ...
    ]
    ```
@@ -347,7 +347,7 @@ The scaffolded `Dockerfile` reads `[project].dependencies` from your project's `
      ```
 
    - The target version of `swiftpy-framework` must already be published on PyPI before running `docker compose build`. To test an unreleased local framework build in Docker, build a wheel (`uv build --wheel`), copy the `.whl` into your project's build context, and `pip install` that wheel in `Dockerfile`.
-   - **Keep your host IDE in sync:** Also run `python -m pip install -U "swiftpy-framework>=0.4.9"` on your host machine so your IDE and Pyrefly pick up any new APIs or type annotations from the upgraded release.
+   - **Keep your host IDE in sync:** Also run `python -m pip install -U "swiftpy-framework>=0.5.0"` on your host machine so your IDE and Pyrefly pick up any new APIs or type annotations from the upgraded release.
 
 ### Local Virtual Environment Projects (Option B / Minimal App)
 
@@ -358,7 +358,7 @@ If running without Docker, upgrade inside your activated `.venv`:
 uv sync --upgrade-package swiftpy-framework
 
 # Or with pip
-python -m pip install --upgrade "swiftpy-framework>=0.4.9"
+python -m pip install --upgrade "swiftpy-framework>=0.5.0"
 swiftpy --version
 ```
 
