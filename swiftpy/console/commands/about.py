@@ -147,6 +147,17 @@ class AboutCommand:
         if app is not None and app.container.has(Translator):
             locale = app.container.resolve(Translator).locale()
 
+        raw_limiter = cfg.get("cache.limiter")
+        if raw_limiter is None:
+            rate_limiter_driver = cfg.get("cache.default", "-")
+        elif isinstance(raw_limiter, str):
+            stripped_limiter = raw_limiter.strip()
+            rate_limiter_driver = (
+                stripped_limiter if stripped_limiter else cfg.get("cache.default", "-")
+            )
+        else:
+            rate_limiter_driver = f"INVALID ({type(raw_limiter).__name__})"
+
         cache_root = root / "bootstrap" / "cache"
         sections: dict[str, dict[str, Any]] = {
             "Environment": {
@@ -172,6 +183,7 @@ class AboutCommand:
             "Drivers": {
                 "Database": cfg.get("database.default", "-"),
                 "Cache": cfg.get("cache.default", "-"),
+                "Rate Limiter": rate_limiter_driver,
                 "Queue": cfg.get("queue.default", "-"),
                 "Events": cfg.get("events.default", "-"),
                 "Filesystem": cfg.get("filesystems.default", "-"),

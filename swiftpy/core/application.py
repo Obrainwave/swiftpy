@@ -31,6 +31,7 @@ from swiftpy.auth.user_context import (
     pop_queued_auth_cookies,
 )
 from swiftpy.cache.cache import Cache
+from swiftpy.cache.rate_limiter import RateLimiterManager
 from swiftpy.core.config import Config, ConfigurationError
 from swiftpy.core.container import Container, bind_container, set_container
 from swiftpy.core.context import Context
@@ -295,6 +296,14 @@ class FrameworkServiceProvider(ServiceProvider):
                 Cache,
                 lambda c: Cache(config=c.resolve(Config) if c.has(Config) else None),
             )
+        if not self.container.has(RateLimiterManager):
+            self.container.singleton(
+                RateLimiterManager,
+                lambda c: RateLimiterManager(
+                    cache=c.resolve(Cache) if c.has(Cache) else None,
+                    config=c.resolve(Config) if c.has(Config) else None,
+                ),
+            )
         if not self.container.has(MailManager):
             self.container.singleton(
                 MailManager,
@@ -389,8 +398,9 @@ class FrameworkServiceProvider(ServiceProvider):
             except Exception:
                 logger.exception("Error closing RedisEventBus during shutdown")
 
-        # 4. Close background clients (Cache, QueueDispatcher, TokenBlacklist, FilesystemManager, MailManager)
+        # 4. Close background clients (RateLimiterManager, Cache, QueueDispatcher, TokenBlacklist, FilesystemManager, MailManager)
         for service_cls in (
+            RateLimiterManager,
             Cache,
             QueueDispatcher,
             TokenBlacklist,
@@ -1021,6 +1031,26 @@ class Application:
         configured_app_key = resolve_configured_app_key(self.config)
         if app_env in ("production", "prod") or configured_app_key is not None:
             validate_signing_key(configured_app_key, purpose="APP_KEY")
+
+        if app_env in ("production", "prod"):
+            raw_limiter = self.config.get("cache.limiter", None)
+            effective_store = (
+                raw_limiter.strip()
+                if isinstance(raw_limiter, str) and raw_limiter.strip()
+                else str(self.config.get("cache.default", "redis")).strip()
+            )
+            stores_cfg = self.config.get("cache.stores", {})
+            store_driver = effective_store
+            if isinstance(stores_cfg, dict):
+                store_entry = stores_cfg.get(effective_store)
+                if isinstance(store_entry, dict):
+                    store_driver = str(store_entry.get("driver", effective_store))
+            if store_driver == "memory":
+                logger.warning(
+                    "RateLimiter is using the process-local 'memory' cache driver in production "
+                    "(store='%s'); configure CACHE_LIMITER=redis for shared multi-worker rate limiting.",
+                    effective_store,
+                )
 
         with bind_container(self.container):
             if not self._booted:

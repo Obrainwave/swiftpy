@@ -4,6 +4,25 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+### Added
+- **Cache-Backed Rate Limiter Subsystem (`swiftpy/cache/rate_limiter.py`, `swiftpy/helpers/helper.py`):**
+  - Added container-scoped `RateLimiterManager` singleton (registered in `FrameworkServiceProvider.register()`), static async `RateLimiter` facade, and `rate_limiter(store=None)` helper with dedicated `"rate_limiter:"` default key namespacing (`cache.limiter_prefix`) preventing key collisions with application cache entries.
+  - Added `attempt()` (4 overlap-free overloads supporting sync and async callbacks, `None -> True`, value preservation for falsy `0`/`""`/`[]`, custom `decay_seconds`, and fail-closed count retention on exception), `too_many_attempts()`, `increment(decay_seconds=60, amount=1)` / `hit()`, clamped `decrement()`, `attempts()`, `remaining()` / `retries_left()`, `available_in()`, `clear()` / `reset_attempts()`, and `.store()` store switching.
+  - Added `ContextVar`-isolated `RateLimiter.fake()` / `RateLimiterFake` test double with deterministic clock advancement (`advance()` / `travel()`), per-store in-memory isolation, nested token restoration, and sync/async context manager support.
+  - Added automatic `_acquire_key_lock` + `<key>:timer` fallback for custom `CacheDriver` subclasses that do not implement native TTL inspection.
+- **Cache Driver TTL & Atomic Primitives (`swiftpy/cache/driver.py`, `swiftpy/cache/drivers/`, `swiftpy/cache/cache.py`):**
+  - Added non-breaking `async def ttl(key) -> float | None` across `CacheDriver`, `MemoryDriver`, `RedisDriver` (`PTTL`), and `Cache`.
+  - Added atomic conditional increment (`_INCR_IF_BELOW_LUA` on Redis, `asyncio.Lock` on `MemoryDriver`) and non-negative clamped decrement (`_CLAMPED_DECR_LUA` on Redis, `asyncio.Lock` on `MemoryDriver`) eliminating TOCTOU overshoots under concurrent load.
+- **Configuration, Diagnostics, Exports, Tests, CI & Documentation:**
+  - Added additive `"limiter": env("CACHE_LIMITER") or None` in `config/cache.py` and `swiftpy new`, `CACHE_LIMITER=` in `.env.example`, and `"Rate Limiter"` under `Drivers` in `swiftpy about`.
+  - Lazily exported `RateLimiter`, `RateLimiterFake`, `RateLimiterManager`, and `rate_limiter` from top-level `swiftpy`, `swiftpy.cache`, and `swiftpy.helpers`.
+  - Added `tests/cache/test_rate_limiter.py`, `tests/cache/test_rate_limiter_redis.py`, `tests/cache/test_rate_limiter_concurrency.py`, `tests/typing/test_v050_rate_limiter_typing.py`, expanded `test_memory_cache.py`, `test_driver_correctness.py`, `test_helpers.py`, `test_new_command.py`, updated `.github/workflows/ci.yml` Pyrefly/wheel-smoke contracts, and authored [Rate Limiting Guide](documentations/2026-11-15-rate-limiting.md).
+
+### Changed
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` & `swiftpy package` dependency floors, `tests/console/test_phase9_cli_remediation.py`, [Documentation Plan](docs/2026-11-14_documentation_plan.md), [Cache, Events & Background Queues](documentations/2026-11-15-cache-events-and-queues.md), [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [README.md](README.md), and `uv.lock` to `0.5.0`.
+
 ## [0.4.9] - 2026-12-07
 
 ### Added

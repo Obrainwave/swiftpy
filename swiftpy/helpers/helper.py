@@ -6,6 +6,7 @@ from collections.abc import Set as AbstractSet
 from typing import Any, overload
 
 from swiftpy.cache.cache import Cache
+from swiftpy.cache.rate_limiter import RateLimiterManager
 from swiftpy.core.config import Config, env, env_bool
 from swiftpy.core.container import Container, get_container
 from swiftpy.core.container_exceptions import BindingNotFoundError, ResolutionError
@@ -153,6 +154,14 @@ def cache(driver_name: str | None = None) -> Any:
     if driver_name is not None:
         return c.driver(driver_name)
     return c
+
+
+def rate_limiter(store: str | None = None) -> RateLimiterManager:
+    """Retrieve the application RateLimiterManager or a store-scoped limiter."""
+    manager = RateLimiterManager.get_instance()
+    if store is not None:
+        return manager.store(store)
+    return manager
 
 
 def storage(disk_name: str | None = None) -> Any:
@@ -502,6 +511,7 @@ __all__ = [
     "pluralize",
     "public_path",
     "queue",
+    "rate_limiter",
     "redirect",
     "request",
     "resolve",

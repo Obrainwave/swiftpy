@@ -60,6 +60,7 @@ REDIS_PORT=6379
 REDIS_PASSWORD=secret
 
 CACHE_DRIVER=redis
+CACHE_LIMITER=
 CACHE_DEFAULT_TTL=3600
 CACHE_PREFIX=swiftpy_cache:
 
@@ -94,7 +95,8 @@ one_time_code = await cache().pull("reset_code:42")
 hits = await cache().increment("rate:user:42", value=1, ttl=60)
 remaining = await cache().decrement("credits:user:42", value=1)
 
-# Existence checks and invalidation
+# Existence checks, TTL inspection, and invalidation
+ttl_seconds = await cache().ttl("user:42:profile")
 if await cache().has("user:42:profile"):
     await cache().forget("user:42:profile")
 ```
@@ -138,6 +140,7 @@ await local_cache.set("k", {"created": True})
 - **`default_ttl` vs `ttl=0`:** Omitting `ttl` (`None`) uses the store's `default_ttl`. Explicitly passing `ttl=0` (or `<= 0`) deletes/skips storage instead of expiring never.
 - **Serialization:** `RedisDriver` uses `JsonCacheSerializer`, preserving `datetime`, `date`, `time`, `UUID`, `Decimal`, `Enum`, and `Model` / `.to_dict()` objects (respecting `__hidden__`), while rejecting raw `bytes`. `MemoryDriver` deep-copies values on `set` and `get` so in-place caller mutations cannot corrupt cached data.
 - **`Cache` lifecycle:** Always call `await cache_instance.close()` on custom standalone instances (application lifespan hooks handle registered singletons).
+- **Rate Limiting (`RateLimiter`):** Set `CACHE_LIMITER` (`cache.limiter` in `config/cache.py`) to pin `RateLimiter` to a dedicated cache store such as `"redis"`. See the [Rate Limiting Guide](2026-11-15-rate-limiting.md).
 
 ### 2. In-Process Domain Events (`EventDispatcher`)
 

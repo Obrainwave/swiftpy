@@ -322,3 +322,60 @@ async def test_memory_cache_remember_async(memory_cache: MemoryDriver) -> None:
     val2 = await memory_cache.remember("async_rem_key", 60, async_compute)
     assert val2 == {"count": 1}
     assert call_count == 1
+
+
+async def test_memory_cache_ttl_and_atomic_rate_limiter_primitives() -> None:
+    simulated_time = 100.0
+
+    def fake_clock() -> float:
+        return simulated_time
+
+    driver = MemoryDriver(prefix="rl_mem:", default_ttl=60, clock=fake_clock)
+
+    assert await driver.ttl("missing") is None
+    await driver.set("eternal", 1, ttl=None)  # uses default_ttl=60
+    assert await driver.ttl("eternal") == pytest.approx(60.0)
+
+    indef_driver = MemoryDriver(prefix="rl_indef:", default_ttl=None, clock=fake_clock)
+    await indef_driver.set("forever", 1)
+    assert await indef_driver.ttl("forever") is None
+
+    # Atomic increment if below preserves initial TTL and respects max_value
+    allowed, count = await driver._atomic_increment_if_below("hits", 2, amount=1, ttl=30.0)
+    assert (allowed, count) == (True, 1)
+    simulated_time += 10.0
+    assert await driver.ttl("hits") == pytest.approx(20.0)
+
+    allowed2, count2 = await driver._atomic_increment_if_below("hits", 2, amount=1, ttl=30.0)
+    assert (allowed2, count2) == (True, 2)
+    assert await driver.ttl("hits") == pytest.approx(20.0)
+
+    allowed3, count3 = await driver._atomic_increment_if_below("hits", 2, amount=1, ttl=30.0)
+    assert (allowed3, count3) == (False, 2)
+
+    # Atomic clamped decrement preserves TTL and deletes entry when reaching 0
+    assert await driver._atomic_clamped_decrement("hits", amount=1) == 1
+    assert await driver.ttl("hits") == pytest.approx(20.0)
+    assert await driver._atomic_clamped_decrement("hits", amount=5) == 0
+    assert await driver.has("hits") is False
+    assert await driver.ttl("hits") is None
+
+    # Boolean and float values cannot be coerced as numeric counters
+    await driver.set("bool_key", True, ttl=10.0)
+    with pytest.raises(TypeError, match="bool"):
+        await driver._atomic_increment_if_below("bool_key", 5)
+    with pytest.raises(TypeError, match="bool"):
+        await driver.increment("bool_key", 1)
+
+    await driver.set("float_key", 2.5, ttl=10.0)
+    with pytest.raises(TypeError, match="float"):
+        await driver.increment("float_key", 1)
+
+    # Min-heap expiration sweep handles overwrites and expiry cleanly
+    await driver.set("sweep_a", "v1", ttl=5.0)
+    await driver.set("sweep_a", "v2", ttl=50.0)
+    await driver.set("sweep_b", "short", ttl=5.0)
+    simulated_time += 6.0
+    await driver.set("trigger_sweep", "ok", ttl=60.0)
+    assert await driver.get("sweep_a") == "v2"
+    assert await driver.has("sweep_b") is False

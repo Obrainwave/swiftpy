@@ -84,7 +84,7 @@ authors = [
     {{ name = "{vendor}" }},
 ]
 dependencies = [
-    "swiftpy-framework>=0.4.9",
+    "swiftpy-framework>=0.5.0",
 ]
 
 [project.entry-points."swiftpy.providers"]

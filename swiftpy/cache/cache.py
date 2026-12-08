@@ -238,6 +238,9 @@ class Cache:
     ) -> int:
         return await self.driver().decrement(key, value, ttl=ttl)
 
+    async def ttl(self, key: str) -> float | None:
+        return await self.driver().ttl(key)
+
     async def close(self) -> None:
         for drv in self._drivers.values():
             await drv.close()

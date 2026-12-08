@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
+from redis.exceptions import RedisError
 
 from swiftpy.cache.cache import Cache
 from swiftpy.cache.drivers.memory import MemoryDriver
@@ -39,11 +40,10 @@ async def test_remember_lock_timeout_computes_and_returns(
         # Pre-acquire the lock with another client so remember times out
         await client.set(lock_key, "held_by_someone_else", ex=5)
 
-        computed = False
+        computed_calls: list[str] = []
 
         def slow_callback() -> str:
-            nonlocal computed
-            computed = True
+            computed_calls.append("called")
             return "computed_fallback"
 
         with caplog.at_level(logging.WARNING, logger="swiftpy.cache"):
@@ -52,7 +52,7 @@ async def test_remember_lock_timeout_computes_and_returns(
             )
 
         assert val == "computed_fallback"
-        assert computed is True
+        assert computed_calls == ["called"]
         assert any("timed out" in rec.message for rec in caplog.records)
         # Value should not be cached in Redis because lock timed out
         cached = await driver.get("timeout_key", None)
@@ -242,3 +242,85 @@ async def test_cache_shares_redis_connection_pool(
         assert driver1._pool is driver2._pool
     finally:
         await cache.close()
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_redis_driver_and_cache_ttl_and_atomic_primitives(
+    redis_host: str, redis_port: int
+) -> None:
+    """Verify Cache.ttl(), RedisDriver.ttl(), _atomic_increment_if_below, and _atomic_clamped_decrement."""
+    prefix = f"test_ttl_prim_{uuid.uuid4().hex[:8]}:"
+    password = os.getenv("REDIS_PASSWORD") or None
+    test_db = int(os.getenv("REDIS_TEST_DB", "15"))
+    cfg = Config(
+        {
+            "cache": {
+                "default": "redis",
+                "prefix": prefix,
+                "stores": {
+                    "redis": {
+                        "driver": "redis",
+                        "host": redis_host,
+                        "port": redis_port,
+                        "password": password,
+                        "database": test_db,
+                        "prefix": prefix,
+                        "ttl": None,
+                    }
+                },
+            }
+        }
+    )
+    cache_mgr = Cache(config=cfg)
+    driver = cache_mgr.driver("redis")
+    assert isinstance(driver, RedisDriver)
+    try:
+        client = await driver.get_client()
+        await client.ping()
+    except (ConnectionError, TimeoutError, OSError, RedisError) as exc:
+        await cache_mgr.close()
+        pytest.skip(f"Redis integration server unavailable: {exc}")
+
+    try:
+        assert await cache_mgr.ttl("missing") is None
+        await cache_mgr.set("eternal", "v", ttl=None)
+        assert await cache_mgr.ttl("eternal") is None
+
+        allowed1, val1 = await driver._atomic_increment_if_below("hits", 2, amount=1, ttl=10.0)
+        assert (allowed1, val1) == (True, 1)
+        ttl1 = await cache_mgr.ttl("hits")
+        assert ttl1 is not None and 0.0 < ttl1 <= 10.0
+
+        await asyncio.sleep(0.05)
+        allowed2, val2 = await driver._atomic_increment_if_below("hits", 2, amount=1, ttl=10.0)
+        assert (allowed2, val2) == (True, 2)
+        ttl2 = await cache_mgr.ttl("hits")
+        assert ttl2 is not None and ttl2 <= ttl1
+
+        allowed3, val3 = await driver._atomic_increment_if_below("hits", 2, amount=1, ttl=10.0)
+        assert (allowed3, val3) == (False, 2)
+
+        assert await driver._atomic_clamped_decrement("hits", amount=1) == 1
+        assert await cache_mgr.ttl("hits") is not None
+        assert await driver._atomic_clamped_decrement("hits", amount=5) == 0
+        assert await cache_mgr.has("hits") is False
+        assert await cache_mgr.ttl("hits") is None
+
+        await driver.set("non_int", "not_numeric", ttl=10.0)
+        with pytest.raises(TypeError, match="Cannot increment non-numeric"):
+            await driver._atomic_increment_if_below("non_int", 5)
+    finally:
+        try:
+            batch: list[str] = []
+            async for raw_key in client.scan_iter(match=f"{prefix}*", count=200):
+                batch.append(raw_key.decode("utf-8") if isinstance(raw_key, bytes) else str(raw_key))
+                if len(batch) >= 200:
+                    await client.unlink(*batch)
+                    batch.clear()
+            if batch:
+                await client.unlink(*batch)
+        except (ConnectionError, TimeoutError, OSError, RedisError):
+            pass
+        finally:
+            await cache_mgr.close()

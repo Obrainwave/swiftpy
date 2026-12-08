@@ -573,6 +573,7 @@ async def test_throttle_identifier_cap_spans_ips_and_is_off_by_default() -> None
 
     assert await capped.too_many_attempts(user, "192.0.2.77") is True
     assert await capped.available_in(user, "192.0.2.77") > 0
+    assert await capped.attempts(user, "192.0.2.77") == 3
     assert await capped.retries_left(user, "192.0.2.77") == 0
     assert await capped.too_many_attempts("other@example.com", "192.0.2.77") is False
 
@@ -592,3 +593,51 @@ async def test_throttle_identifier_cap_spans_ips_and_is_off_by_default() -> None
     for idx in range(20):
         await default.hit(user, f"198.51.100.{idx + 1}")
     assert await default.too_many_attempts(user, "192.0.2.77") is False
+
+
+@pytest.mark.asyncio
+async def test_throttle_generation_ttl_refreshes_on_repeated_lockouts_and_respects_cache_limiter() -> None:
+    now = [1000.0]
+    driver = MemoryDriver(prefix="gen_refresh:", clock=lambda: now[0])
+    throttle = LoginThrottle(
+        max_attempts=1, decay_seconds=10, lockout_seconds=10, driver=driver
+    )
+    base_key = throttle.make_key("repeat@example.com", "198.51.100.5")
+    gen_key = throttle._generation_key(base_key)
+
+    # Lockout #1 sets gen=1 with TTL = 2*(10+10) = 40s
+    await throttle.hit("repeat@example.com", "198.51.100.5")
+    assert await driver.get(gen_key) == 1
+    assert await driver.ttl(gen_key) == pytest.approx(40.0)
+
+    # Expire lockout #1 at t+25s, trigger lockout #2 -> gen=2 and TTL refreshes back to 40s
+    await driver.forget(throttle._lockout_key(base_key))
+    now[0] += 25.0
+    await throttle.hit("repeat@example.com", "198.51.100.5")
+    assert await driver.get(gen_key) == 2
+    assert await driver.ttl(gen_key) == pytest.approx(40.0)
+
+    # At original 41s mark (16s after lockout #2), gen=2 must still be alive
+    now[0] += 16.0
+    assert await driver.get(gen_key) == 2
+
+    # When auth.throttle.store is unset, LoginThrottle falls back to cache.limiter before cache.default
+    app = Application(
+        config={
+            "cache": {
+                "default": "primary",
+                "limiter": "dedicated",
+                "stores": {
+                    "primary": {"driver": "memory", "prefix": "prim:"},
+                    "dedicated": {"driver": "memory", "prefix": "ded:"},
+                },
+            }
+        },
+        auto_discover_providers=False,
+        auto_discover_packages=False,
+    )
+    with bind_container(app.container):
+        cache_mgr = app.container.resolve(Cache)
+        resolved = LoginThrottle()._resolve_driver()
+        assert resolved is cache_mgr.driver("dedicated")
+    await app.shutdown()

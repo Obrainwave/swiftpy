@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID
 
 import redis.asyncio as aioredis
+from redis.commands.core import AsyncScript
 from redis.exceptions import RedisError, ResponseError
 
 from swiftpy.cache.driver import _SENTINEL, CacheDriver
@@ -28,11 +29,96 @@ _INCR_WITH_TTL_LUA = """
 local existed = redis.call('exists', KEYS[1])
 local current = redis.call('incrby', KEYS[1], ARGV[1])
 local ttl = tonumber(ARGV[2])
-if existed == 0 and ttl and ttl > 0 then
-    redis.call('pexpire', KEYS[1], math.max(1, math.floor(ttl * 1000)))
+if ttl and ttl > 0 and (existed == 0 or redis.call('pttl', KEYS[1]) == -1) then
+    redis.call('pexpire', KEYS[1], math.max(1, math.ceil(ttl * 1000)))
 end
 return current
 """
+
+_INCR_IF_BELOW_LUA = """
+local raw = redis.call('get', KEYS[1])
+local current = 0
+local was_negative = false
+if raw then
+    if not string.match(raw, '^-?%d+$') then
+        return redis.error_reply('ERR SWIFTPY_NON_NUMERIC value is not an integer or out of range')
+    end
+    current = tonumber(raw)
+    if not current then
+        return redis.error_reply('ERR SWIFTPY_NON_NUMERIC value is not an integer or out of range')
+    end
+    if current < 0 then
+        current = 0
+        was_negative = true
+    end
+end
+local max_val = tonumber(ARGV[1])
+if current >= max_val then
+    return {0, current}
+end
+local amount = tonumber(ARGV[2])
+local ttl = tonumber(ARGV[3])
+if not raw and ttl and ttl <= 0 then
+    return {1, amount}
+end
+local updated
+if was_negative then
+    local pttl = redis.call('pttl', KEYS[1])
+    updated = amount
+    if pttl > 0 then
+        redis.call('set', KEYS[1], tostring(updated), 'PX', pttl)
+    elseif ttl and ttl > 0 then
+        redis.call('set', KEYS[1], tostring(updated), 'PX', math.max(1, math.ceil(ttl * 1000)))
+    else
+        redis.call('set', KEYS[1], tostring(updated))
+    end
+    return {1, updated}
+end
+updated = redis.call('incrby', KEYS[1], amount)
+if ttl and ttl > 0 and (not raw or redis.call('pttl', KEYS[1]) == -1) then
+    redis.call('pexpire', KEYS[1], math.max(1, math.ceil(ttl * 1000)))
+end
+return {1, updated}
+"""
+
+_CLAMPED_DECR_LUA = """
+local raw = redis.call('get', KEYS[1])
+if not raw then
+    return 0
+end
+if not string.match(raw, '^-?%d+$') then
+    return redis.error_reply('ERR SWIFTPY_NON_NUMERIC value is not an integer or out of range')
+end
+local current = tonumber(raw)
+if not current then
+    return redis.error_reply('ERR SWIFTPY_NON_NUMERIC value is not an integer or out of range')
+end
+local amount = tonumber(ARGV[1])
+if current <= amount then
+    redis.call('del', KEYS[1])
+    return 0
+end
+return redis.call('decrby', KEYS[1], amount)
+"""
+
+_RELEASE_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('del', KEYS[1]) "
+    "else return 0 end"
+)
+
+
+def _is_non_numeric_response_error(exc: ResponseError) -> bool:
+    """Return True only when a Redis ResponseError indicates non-numeric/wrongtype data."""
+    if type(exc) is not ResponseError:
+        return False
+    msg = str(exc)
+    return (
+        "SWIFTPY_NON_NUMERIC" in msg
+        or "WRONGTYPE" in msg
+        or "not an integer" in msg
+        or "out of range" in msg
+    )
 
 
 class CacheSerializer(ABC):
@@ -145,6 +231,29 @@ class RedisDriver(CacheDriver):
         self._owns_client = redis_client is None
         self._owns_pool = connection_pool is None and redis_client is None
         self._client_lock = asyncio.Lock()
+        self._scripts: dict[str, AsyncScript] = {}
+        self._scripts_client: aioredis.Redis | None = None
+
+    async def _eval_script(
+        self,
+        client: aioredis.Redis,
+        script_name: str,
+        script_source: str,
+        keys: list[str],
+        args: list[Any],
+    ) -> Any:
+        """Execute a Redis Lua script via cached EVALSHA when supported by the client."""
+        register_fn = getattr(client, "register_script", None)
+        if callable(register_fn):
+            if self._scripts_client is not client:
+                self._scripts.clear()
+                self._scripts_client = client
+            script = self._scripts.get(script_name)
+            if script is None:
+                script = client.register_script(script_source)
+                self._scripts[script_name] = script
+            return await script(keys=keys, args=args)
+        return await client.eval(script_source, len(keys), *keys, *args)
 
     async def get_client(self) -> aioredis.Redis:
         """Lazily initialize and return the async Redis client."""
@@ -198,7 +307,7 @@ class RedisDriver(CacheDriver):
             raw = raw.decode("utf-8")
         try:
             return self.serializer.deserialize(raw)
-        except (json.JSONDecodeError, TypeError, ValueError, UnicodeDecodeError):
+        except (json.JSONDecodeError, TypeError, ValueError):
             return raw
 
     async def get(self, key: str, default: Any = None) -> Any:
@@ -223,7 +332,9 @@ class RedisDriver(CacheDriver):
         serialized = self._serialize(value)
         if effective_ttl is not None:
             if isinstance(effective_ttl, float) and not effective_ttl.is_integer():
-                await client.set(full_key, serialized, px=int(effective_ttl * 1000))
+                await client.set(
+                    full_key, serialized, px=max(1, math.ceil(effective_ttl * 1000))
+                )
             else:
                 await client.set(full_key, serialized, ex=int(effective_ttl))
         else:
@@ -234,12 +345,12 @@ class RedisDriver(CacheDriver):
     async def forget(self, key: str) -> bool:
         client = await self.get_client()
         count = await client.delete(self._prefixed_key(key))
-        return bool(count > 0)
+        return count > 0
 
     async def has(self, key: str) -> bool:
         client = await self.get_client()
         count = await client.exists(self._prefixed_key(key))
-        return bool(count > 0)
+        return count > 0
 
     async def flush(self) -> bool:
         client = await self.get_client()
@@ -275,7 +386,7 @@ class RedisDriver(CacheDriver):
                 res = await client.set(
                     full_key,
                     serialized,
-                    px=int(effective_ttl * 1000),
+                    px=max(1, math.ceil(effective_ttl * 1000)),
                     nx=True,
                 )
             else:
@@ -298,21 +409,80 @@ class RedisDriver(CacheDriver):
         effective_ttl = ttl if ttl is not None else self.default_ttl
         try:
             if effective_ttl is not None and effective_ttl > 0:
-                res = await client.eval(
-                    _INCR_WITH_TTL_LUA, 1, full_key, value, effective_ttl
+                res = await self._eval_script(
+                    client,
+                    "incr_with_ttl",
+                    _INCR_WITH_TTL_LUA,
+                    [full_key],
+                    [value, effective_ttl],
                 )
                 return int(res)
             new_val = await client.incrby(full_key, value)
-            return int(new_val)
+            return new_val
         except ResponseError as exc:
-            raise TypeError(
-                f"Cannot increment non-numeric cached value: {exc}"
-            ) from exc
+            if _is_non_numeric_response_error(exc):
+                raise TypeError(
+                    f"Cannot increment non-numeric cached value: {exc}"
+                ) from exc
+            raise
 
     async def decrement(
         self, key: str, value: int = 1, ttl: float | None = None
     ) -> int:
         return await self.increment(key, -value, ttl)
+
+    async def ttl(self, key: str) -> float | None:
+        client = await self.get_client()
+        raw_pttl = await client.pttl(self._prefixed_key(key))
+        if raw_pttl <= 0:
+            return None
+        return raw_pttl / 1000.0
+
+    async def _atomic_increment_if_below(
+        self,
+        key: str,
+        max_value: int,
+        amount: int = 1,
+        ttl: float | None = None,
+    ) -> tuple[bool, int]:
+        client = await self.get_client()
+        full_key = self._prefixed_key(key)
+        effective_ttl = ttl if ttl is not None else self.default_ttl
+        ttl_arg = repr(float(effective_ttl)) if effective_ttl is not None else ""
+        try:
+            res = await self._eval_script(
+                client,
+                "incr_if_below",
+                _INCR_IF_BELOW_LUA,
+                [full_key],
+                [str(max_value), str(amount), ttl_arg],
+            )
+            return bool(res[0]), int(res[1])
+        except ResponseError as exc:
+            if _is_non_numeric_response_error(exc):
+                raise TypeError(
+                    f"Cannot increment non-numeric cached value: {exc}"
+                ) from exc
+            raise
+
+    async def _atomic_clamped_decrement(self, key: str, amount: int = 1) -> int:
+        client = await self.get_client()
+        full_key = self._prefixed_key(key)
+        try:
+            res = await self._eval_script(
+                client,
+                "clamped_decr",
+                _CLAMPED_DECR_LUA,
+                [full_key],
+                [str(amount)],
+            )
+            return int(res)
+        except ResponseError as exc:
+            if _is_non_numeric_response_error(exc):
+                raise TypeError(
+                    f"Cannot decrement non-numeric cached value: {exc}"
+                ) from exc
+            raise
 
     async def remember(
         self,
@@ -383,13 +553,14 @@ class RedisDriver(CacheDriver):
                         await self.set(key, result, ttl)
                         return result
                     finally:
-                        lua_release = (
-                            "if redis.call('get', KEYS[1]) == ARGV[1] then "
-                            "return redis.call('del', KEYS[1]) "
-                            "else return 0 end"
-                        )
                         try:
-                            await client.eval(lua_release, 1, lock_key, token)
+                            await self._eval_script(
+                                client,
+                                "release_lock",
+                                _RELEASE_LOCK_LUA,
+                                [lock_key],
+                                [token],
+                            )
                         except RedisError as exc:
                             logger.debug("Failed to release lock %s: %s", lock_key, exc)
 
@@ -413,6 +584,8 @@ class RedisDriver(CacheDriver):
             return await res if inspect.isawaitable(res) else res
 
     async def close(self) -> None:
+        self._scripts.clear()
+        self._scripts_client = None
         if self._client is not None and self._owns_client:
             await self._client.aclose()
             self._client = None

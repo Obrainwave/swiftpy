@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/cache/ swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/cache/test_rate_limiter.py tests/cache/test_rate_limiter_redis.py tests/cache/test_rate_limiter_concurrency.py tests/cache/test_driver_correctness.py tests/cache/test_memory_cache.py tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -138,6 +138,9 @@ jobs:
               PackageRegistry,
               PackageTestCase,
               PendingRequest,
+              RateLimiter,
+              RateLimiterFake,
+              RateLimiterManager,
               Request,
               RequestException,
               Sleep,
@@ -168,6 +171,7 @@ jobs:
               now,
               once,
               public_path,
+              rate_limiter,
               redirect,
               resolve,
               resource_path,
@@ -302,6 +306,13 @@ jobs:
               assert public_path("assets").name == "assets"
               assert resource_path("views").name == "views"
               assert views_path("welcome.html").name == "welcome.html"
+              with RateLimiter.fake() as rl_fake:
+                  assert await RateLimiter.attempt("smoke:1", 1, lambda: "ok") == "ok"
+                  assert await RateLimiter.attempt("smoke:1", 1, lambda: "ok") is False
+                  assert await RateLimiter.available_in("smoke:1") == 60
+                  rl_fake.advance(60)
+                  assert await RateLimiter.available_in("smoke:1") == 0
+                  assert isinstance(rate_limiter(), RateLimiterManager)
 
           asyncio.run(main())
           '
@@ -435,6 +446,9 @@ jobs:
               PendingRequest,
               PillowImageDriver,
               Pivot,
+              RateLimiter,
+              RateLimiterFake,
+              RateLimiterManager,
               Request,
               RequestException,
               Response,
@@ -484,6 +498,7 @@ jobs:
               now,
               once,
               public_path,
+              rate_limiter,
               redirect,
               resolve,
               resource_path,
@@ -709,6 +724,30 @@ jobs:
                   ViewComponent,
               )
               return _msg
+
+
+          async def check_rate_limiter_v050_contracts() -> int:
+              _mgr = assert_type(rate_limiter(), RateLimiterManager)
+              _store_mgr = assert_type(RateLimiter.store("memory"), RateLimiterManager)
+
+              def _void_cb() -> None:
+                  return None
+
+              async def _str_cb() -> str:
+                  return "ok"
+
+              _ok_void = assert_type(await RateLimiter.attempt("rl:1", 5, _void_cb), bool)
+              _ok_str = assert_type(await RateLimiter.attempt("rl:2", 5, _str_cb, decay_seconds=120), str | bool)
+              _too_many = assert_type(await RateLimiter.too_many_attempts("rl:1", 5), bool)
+              _inc = assert_type(await RateLimiter.increment("rl:1", amount=5), int)
+              _rem = assert_type(await RateLimiter.remaining("rl:1", 5), int)
+              _avail = assert_type(await RateLimiter.available_in("rl:1"), int)
+              with RateLimiter.fake() as _fake:
+                  _fk = assert_type(_fake, RateLimiterFake)
+                  _adv = assert_type(_fk.advance(30), RateLimiterFake)
+                  _ = (_adv,)
+              _ = (_mgr, _store_mgr, _ok_void, _ok_str, _too_many, _inc, _rem, _avail)
+              return _inc
 
 
           def check_auth_contracts() -> AuthUser:
