@@ -29,6 +29,16 @@ _INCR_WITH_TTL_LUA = """
 local existed = redis.call('exists', KEYS[1])
 local current = redis.call('incrby', KEYS[1], ARGV[1])
 local ttl = tonumber(ARGV[2])
+if existed == 0 and ttl and ttl > 0 then
+    redis.call('pexpire', KEYS[1], math.max(1, math.ceil(ttl * 1000)))
+end
+return current
+"""
+
+_INCR_WINDOW_LUA = """
+local existed = redis.call('exists', KEYS[1])
+local current = redis.call('incrby', KEYS[1], ARGV[1])
+local ttl = tonumber(ARGV[2])
 if ttl and ttl > 0 and (existed == 0 or redis.call('pttl', KEYS[1]) == -1) then
     redis.call('pexpire', KEYS[1], math.max(1, math.ceil(ttl * 1000)))
 end
@@ -437,6 +447,34 @@ class RedisDriver(CacheDriver):
         if raw_pttl <= 0:
             return None
         return raw_pttl / 1000.0
+
+    async def _atomic_increment_window(
+        self,
+        key: str,
+        amount: int = 1,
+        ttl: float | None = None,
+    ) -> int:
+        client = await self.get_client()
+        full_key = self._prefixed_key(key)
+        effective_ttl = ttl if ttl is not None else self.default_ttl
+        try:
+            if effective_ttl is not None and effective_ttl > 0:
+                res = await self._eval_script(
+                    client,
+                    "incr_window",
+                    _INCR_WINDOW_LUA,
+                    [full_key],
+                    [amount, effective_ttl],
+                )
+                return int(res)
+            new_val = await client.incrby(full_key, amount)
+            return new_val
+        except ResponseError as exc:
+            if _is_non_numeric_response_error(exc):
+                raise TypeError(
+                    f"Cannot increment non-numeric cached value: {exc}"
+                ) from exc
+            raise
 
     async def _atomic_increment_if_below(
         self,

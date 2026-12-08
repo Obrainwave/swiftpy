@@ -159,6 +159,18 @@ class CacheDriver(ABC):
         """
         return None
 
+    async def _atomic_increment_window(
+        self,
+        key: str,
+        amount: int = 1,
+        ttl: float | None = None,
+    ) -> int:
+        """
+        Atomically increment a rate-limiter window counter, initializing or healing
+        its window TTL without altering generic ``increment()`` permanent-key semantics.
+        """
+        return await self.increment(key, value=amount, ttl=ttl)
+
     async def _atomic_increment_if_below(
         self,
         key: str,

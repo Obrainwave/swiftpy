@@ -516,8 +516,8 @@ class RateLimiterManager:
 
         driver = self.resolve_driver()
         if _driver_supports_native_ttl(driver):
-            return await driver.increment(
-                storage_key, value=validated_amount, ttl=validated_decay
+            return await driver._atomic_increment_window(
+                storage_key, amount=validated_amount, ttl=validated_decay
             )
 
         counter_key, timer_key = self._timer_pair_keys(key)

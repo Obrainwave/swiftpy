@@ -200,8 +200,6 @@ class MemoryDriver(CacheDriver):
 
             if is_new and effective_ttl is not None and effective_ttl > 0:
                 expires_at = self._clock() + effective_ttl
-            elif not is_new and expires_at is None and ttl is not None and ttl > 0:
-                expires_at = self._clock() + ttl
 
             new_value = current + value
             self._storage[full_key] = (new_value, expires_at)
@@ -224,6 +222,40 @@ class MemoryDriver(CacheDriver):
                 del self._storage[full_key]
                 return None
             return remaining
+
+    async def _atomic_increment_window(
+        self,
+        key: str,
+        amount: int = 1,
+        ttl: float | None = None,
+    ) -> int:
+        full_key = self._prefixed_key(key)
+        effective_ttl = ttl if ttl is not None else self.default_ttl
+        async with self._lock:
+            self._sweep_expired()
+            current: int = 0
+            expires_at: float | None = None
+            is_new = True
+
+            if full_key in self._storage:
+                stored_val, stored_exp = self._storage[full_key]
+                if stored_exp is None or self._clock() < stored_exp:
+                    current = _coerce_counter_int(stored_val, action="increment")
+                    expires_at = stored_exp
+                    is_new = False
+                else:
+                    del self._storage[full_key]
+
+            if (is_new or expires_at is None) and effective_ttl is not None and effective_ttl > 0:
+                expires_at = self._clock() + effective_ttl
+
+            new_value = current + amount
+            self._storage[full_key] = (new_value, expires_at)
+            self._storage.move_to_end(full_key)
+            self._record_expiration(full_key, expires_at)
+            if self.max_items is not None and len(self._storage) > self.max_items:
+                self._storage.popitem(last=False)
+            return new_value
 
     async def _atomic_increment_if_below(
         self,

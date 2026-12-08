@@ -187,7 +187,7 @@ async def test_rate_limiter_redis_eternal_healing_negative_clamp_evalsha_and_res
 
         # 3. Cached EVALSHA scripts are registered on RedisDriver
         assert "incr_if_below" in driver._scripts
-        assert "incr_with_ttl" in driver._scripts
+        assert "incr_window" in driver._scripts
         assert await RateLimiter.decrement("neg0") == 0
         assert "clamped_decr" in driver._scripts
 
