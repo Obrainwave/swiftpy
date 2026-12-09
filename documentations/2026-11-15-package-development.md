@@ -245,7 +245,7 @@ Because SwiftPY's `Migrator` enforces strict chronological migration ordering (r
 
 ### Language Files & Localization
 
-SwiftPY provides a zero-dependency, async-safe `Translator` (`swiftpy.translation`) registered automatically by `FrameworkServiceProvider` and exposed through `trans()` and async off-loop `atrans()` (`from swiftpy import atrans, trans`). In production (`app.debug = False`), `Translator` preloads translation catalogs off-loop during application startup and serves both cached hits and negative misses without per-request filesystem `stat()` calls.
+SwiftPY provides a zero-dependency, async-safe `Translator` (`swiftpy.translation`) registered automatically by `FrameworkServiceProvider` and exposed through `trans()`, `__()`, `trans_choice()`, and async off-loop `atrans()` / `atrans_choice()` (`from swiftpy import __, atrans, atrans_choice, trans, trans_choice`). In production (`app.debug = False`), `Translator` preloads translation catalogs off-loop during application startup and serves both cached hits and negative misses without per-request filesystem `stat()` calls.
 
 #### Namespaced Package Translations
 

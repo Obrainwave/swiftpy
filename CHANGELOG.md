@@ -4,6 +4,22 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-08
+
+### Added
+- **String & Fluent String Helpers (`swiftpy/support/strings.py`, `stringable.py`, `html.py`, `_str_ops.py`, `_markdown.py`, `_inflector.py`, `_transliterate.py`):**
+  - Added stateless `Str` facade implementing all 91 Section-1 string methods (`after`, `after_last`, `apa`, `ascii`, `before`, `before_last`, `between`, `between_first`, `camel`, `char_at`, `chop_end`, `chop_start`, `contains`, `contains_all`, `counted`, `deduplicate`, `doesnt_contain`, `doesnt_end_with`, `doesnt_start_with`, `ends_with`, `excerpt`, `finish`, `from_base64`, `headline`, `initials`, `inline_markdown`, `is_`, `is_ascii`, `is_json`, `is_match`, `is_ulid`, `is_url`, `is_uuid`, `kebab`, `lcfirst`, `length`, `limit`, `lower`, `ltrim`, `markdown`, `mask`, `match`, `match_all`, `ordered_uuid`, `pad_both`, `pad_left`, `pad_right`, `password`, `plural`, `plural_studly`, `position`, `random`, `remove`, `repeat`, `replace`, `replace_array`, `replace_end`, `replace_first`, `replace_last`, `replace_matches`, `replace_start`, `reverse`, `rtrim`, `singular`, `slug`, `snake`, `squish`, `start`, `starts_with`, `studly`, `substr`, `substr_count`, `substr_replace`, `swap`, `take`, `title`, `to_base64`, `transliterate`, `trim`, `ucfirst`, `ucsplit`, `ucwords`, `ulid`, `unwrap`, `upper`, `uuid`, `uuid7`, `word_count`, `word_wrap`, `words`, `wrap`) plus `Str.of()`.
+  - Added immutable fluent `Stringable` value object (`Str.of()`, `string()`) implementing all 120 fluent, terminal, `basename`/`dirname`/`class_basename`, `explode`/`split`, `scan` (`sscanf`), `strip_tags`, `pipe`/`tap`, AES-256-GCM `encrypt`/`decrypt`, `hash`, `to_html_string`, `to_uri`, and 16 `when*` conditional combinators.
+  - Added pure-Python linear-time GitHub-Flavored Markdown renderer (`markdown`, `inline_markdown`) with secure XSS defaults (`html_input="strip"`, `allow_unsafe_links=False`), zero-dependency Unicode transliteration and invisible-whitespace trimming, enhanced bidirectional English inflector preserving 100% ORM compatibility (`singularize()`), CSPRNG `random()`/`password()`/`uuid()`/`ordered_uuid()`/`uuid7()`/`ulid()`, `ContextVar`-isolated `fake_random_strings()`/`fake_uuids()`/`fake_ulids()` alongside `create_*_using()`/`normally()` hooks, `HtmlString` (integrated with `ViewEngine` & `MailTemplateRenderer`) & `e(double_encode=...)`, `class_basename()`, `re_replace_array()`, and `string()` (preserving `swiftpy.str_` as `swiftpy.validation.str_`).
+- **Translation Pluralization (`swiftpy/translation/translator.py`, `swiftpy/translation/__init__.py`):**
+  - Added `Translator.choice()` / async `Translator.achoice()` with pipe & numeric-interval (`{n}`, `[a,b]`, `]a,b[`, `*`) selection, `Sized` collection counts, automatic `:count` substitution, `trans_choice()`, `atrans_choice()`, and `__()` alias.
+- **Exports, Tests, CI & Documentation:**
+  - Exported all new symbols across `swiftpy.support`, `swiftpy.translation`, `swiftpy.helpers`, and lazy top-level `swiftpy`.
+  - Added `tests/support/test_str_core.py`, `tests/support/test_str_identifiers_and_markdown.py`, `tests/support/test_stringable.py`, `tests/typing/test_v051_strings_typing.py`, expanded `tests/support/test_strings.py`, `tests/translation/test_translator.py`, `tests/views/test_views.py`, `tests/core/test_helpers.py`, updated `.github/workflows/ci.yml` Pyrefly/wheel-smoke contracts, and authored [Strings & Fluent Strings Guide](documentations/2026-11-15-strings-and-fluent-strings.md).
+
+### Changed
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` & `swiftpy package` dependency floors, `tests/console/test_phase9_cli_remediation.py`, [Documentation Plan](docs/2026-11-14_documentation_plan.md), [Helpers & Support Utilities](documentations/2026-11-15-helpers-and-support-utilities.md), [Package Development](documentations/2026-11-15-package-development.md), [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [README.md](README.md), and `uv.lock` to `0.5.1`.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

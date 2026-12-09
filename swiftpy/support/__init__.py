@@ -24,10 +24,20 @@ from swiftpy.support.hashing import (
     verify_password,
     verify_password_async,
 )
+from swiftpy.support.html import HtmlString, e
 from swiftpy.support.number import Number
 from swiftpy.support.redis_config import build_redis_url, resolve_redis_params
 from swiftpy.support.sleep import Sleep, SleepFake
-from swiftpy.support.strings import pluralize, snake_case
+from swiftpy.support.stringable import Stringable
+from swiftpy.support.strings import (
+    Str,
+    class_basename,
+    pluralize,
+    re_replace_array,
+    singularize,
+    snake_case,
+    string,
+)
 from swiftpy.support.timebox import Timebox
 from swiftpy.support.uri import Uri
 from swiftpy.support.values import (
@@ -50,20 +60,25 @@ __all__ = [
     "DeferredCallback",
     "DumpAndDie",
     "Hash",
+    "HtmlString",
     "Number",
     "Sleep",
     "SleepFake",
+    "Str",
+    "Stringable",
     "Timebox",
     "Uri",
     "atap",
     "atransform",
     "blank",
     "build_redis_url",
+    "class_basename",
     "dd",
     "decrypt",
     "defer",
     "deferred_scope",
     "dump",
+    "e",
     "encrypt",
     "filled",
     "hash_password",
@@ -73,9 +88,12 @@ __all__ = [
     "once",
     "pluralize",
     "prepare_bcrypt_secret",
+    "re_replace_array",
     "resolve_redis_params",
     "retry",
+    "singularize",
     "snake_case",
+    "string",
     "tap",
     "throw_if",
     "throw_unless",

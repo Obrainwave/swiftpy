@@ -91,7 +91,7 @@ def _verify_v043_arr_helpers_static_types() -> None:
     assert_type(Arr.where_not_null(nullable_dict), dict[str, int])
     assert_type(Arr.where_not_null(nullable_list), list[int])
 
-    records: list[dict[str, Any]] = [{"id": 1, "name": "Taylor"}]
+    records: list[dict[str, Any]] = [{"id": 1, "name": "Akeem"}]
     assert_type(Arr.pluck(records, "name"), list[Any])
     assert_type(Arr.pluck(records, "name", "id"), dict[Any, Any])
     assert_type(Arr.select(records, ["name"]), list[dict[Any, Any]])
@@ -149,7 +149,7 @@ def _verify_v043_arr_helpers_static_types() -> None:
     assert_type(Arr.shuffle(sample_dict), dict[str, int])
 
     assert_type(Arr.join(["a", "b"], ", ", ", and "), str)
-    assert_type(Arr.query({"name": "Taylor"}), str)
+    assert_type(Arr.query({"name": "Akeem"}), str)
 
     # Generators, sets, tuples, values views, typed callbacks, optional defaults, and ModelCollection
     numbers: list[int] = [1, 2, 3]

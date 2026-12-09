@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/cache/ swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/cache/test_rate_limiter.py tests/cache/test_rate_limiter_redis.py tests/cache/test_rate_limiter_concurrency.py tests/cache/test_driver_correctness.py tests/cache/test_memory_cache.py tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/cache/ swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/cache/test_rate_limiter.py tests/cache/test_rate_limiter_redis.py tests/cache/test_rate_limiter_concurrency.py tests/cache/test_driver_correctness.py tests/cache/test_memory_cache.py tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/support/test_strings.py tests/support/test_str_core.py tests/support/test_str_identifiers_and_markdown.py tests/support/test_stringable.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -118,6 +118,7 @@ jobs:
               ConnectionException,
               DiscoveredPackage,
               FakeSequence,
+              HtmlString,
               Http,
               HttpBatch,
               HttpClientException,
@@ -144,25 +145,31 @@ jobs:
               Request,
               RequestException,
               Sleep,
+              Str,
+              Stringable,
               Timebox,
               TranslationError,
               Translator,
               Uri,
               View,
               ViewComponent,
+              __,
               abort_if,
               abort_unless,
               app_path,
               asset,
               atrans,
+              atrans_choice,
               atransform,
               base_path,
               blank,
+              class_basename,
               config_path,
               database_path,
               decrypt,
               defer,
               deferred_scope,
+              e,
               encrypt,
               filled,
               json_response,
@@ -170,20 +177,27 @@ jobs:
               literal,
               now,
               once,
+              pluralize,
               public_path,
               rate_limiter,
+              re_replace_array,
               redirect,
               resolve,
               resource_path,
               retry,
               secure_asset,
               secure_url,
+              singularize,
+              snake_case,
               storage_path,
+              str_,
+              string,
               tap,
               throw_if,
               throw_unless,
               today,
               trans,
+              trans_choice,
               transform,
               validator,
               view,
@@ -313,6 +327,22 @@ jobs:
                   rl_fake.advance(60)
                   assert await RateLimiter.available_in("smoke:1") == 0
                   assert isinstance(rate_limiter(), RateLimiterManager)
+              assert Str.of("foo_bar").headline().append("!").value() == "Foo Bar!"
+              assert string("Ada").upper().to_string() == "ADA"
+              assert string().snake("APIKey") == "api_key"
+              assert e("<b>&</b>") == "&lt;b&gt;&amp;&lt;/b&gt;"
+              assert e(HtmlString("<b>ok</b>")) == "<b>ok</b>"
+              assert class_basename(HtmlString) == "HtmlString"
+              assert re_replace_array("[0-9]+", ["1", "2"], "a 9 b 8") == "a 1 b 2"
+              assert pluralize("person") == "people"
+              assert singularize("people") == "person"
+              assert snake_case("FooBar") == "foo_bar"
+              assert callable(str_)
+              with Str.fake_random_strings(lambda n: "x" * n):
+                  assert Str.random(4) == "xxxx"
+              assert isinstance(trans_choice("messages.items", 2), str)
+              assert isinstance(await atrans_choice("messages.items", 2), str)
+              assert isinstance(__("messages.welcome"), str)
 
           asyncio.run(main())
           '
@@ -396,6 +426,7 @@ jobs:
           from pathlib import Path
           from types import SimpleNamespace
           from typing import Any, assert_type
+          from uuid import UUID
 
           from swiftpy import (
               AboutCommand,
@@ -418,6 +449,7 @@ jobs:
               FileRule,
               FormRequest,
               HasMany,
+              HtmlString,
               Http,
               HttpBatch,
               HttpClientException,
@@ -455,6 +487,8 @@ jobs:
               Sleep,
               SleepFake,
               SometimesRule,
+              Str,
+              Stringable,
               Timebox,
               TranslationError,
               Translator,
@@ -469,6 +503,7 @@ jobs:
               ViewEngine,
               ViewError,
               ViewNotFoundError,
+              __,
               abort_if,
               abort_unless,
               action,
@@ -477,15 +512,18 @@ jobs:
               asset,
               atap,
               atrans,
+              atrans_choice,
               atransform,
               base_path,
               blank,
+              class_basename,
               config_path,
               database_path,
               decrypt,
               defer,
               deferred_scope,
               dump,
+              e,
               encrypt,
               extensions,
               file,
@@ -497,22 +535,29 @@ jobs:
               mimetypes,
               now,
               once,
+              pluralize,
               public_path,
               rate_limiter,
+              re_replace_array,
               redirect,
               resolve,
               resource_path,
               retry,
               secure_asset,
               secure_url,
+              singularize,
+              snake_case,
               sometimes,
               storage_path,
+              str_,
+              string,
               tap,
               throw_if,
               throw_unless,
               to_action,
               today,
               trans,
+              trans_choice,
               transform,
               unique,
               validator,
@@ -574,7 +619,7 @@ jobs:
               _wrapped_opt = assert_type(Arr.wrap(maybe_num), list[int])
               preserve_flag: bool = True
               _rand = assert_type(Arr.random({"a": 1, "b": 2}, 1, preserve_keys=preserve_flag), dict[str, int] | list[int])
-              _q = assert_type(Arr.query({"name": "Taylor", "order": {"column": "id"}}), str)
+              _q = assert_type(Arr.query({"name": "Akeem", "order": {"column": "id"}}), str)
               _ = (_d, _l, _keys, _vals, _flat, _clean, _mapped, _spread, _wrapped, _wrapped_opt, _rand)
               return _q
 
@@ -748,6 +793,27 @@ jobs:
                   _ = (_adv,)
               _ = (_mgr, _store_mgr, _ok_void, _ok_str, _too_many, _inc, _rem, _avail)
               return _inc
+
+
+          async def check_strings_v051_contracts() -> Stringable:
+              _s_cls = assert_type(string(), type[Str])
+              _s_obj = assert_type(string("Akeem"), Stringable)
+              _of = assert_type(Str.of("  hello_world  ").trim().headline(), Stringable)
+              _val = assert_type(_of.value(), str)
+              _esc = assert_type(e(HtmlString("<b>hi</b>"), double_encode=False), str)
+              _cls = assert_type(class_basename(r"Foo\Bar\Baz"), str)
+              _rep = assert_type(re_replace_array(r"\d+", ["1", "2"], "a 9 b 8"), str)
+              _snk = assert_type(snake_case("APIKey"), str)
+              _plu = assert_type(pluralize("person"), str)
+              _sng = assert_type(singularize("people"), str)
+              _uid = assert_type(Str.uuid7(), UUID)
+              _uli = assert_type(Str.ulid(), str)
+              _md = assert_type(Str.markdown("# Hi", {"html_input": "strip"}), str)
+              _tr = assert_type(__("messages.welcome"), str)
+              _tc = assert_type(trans_choice("messages.items", 5), str)
+              _atc = assert_type(await atrans_choice("messages.items", 5), str)
+              _ = (_s_cls, _s_obj, _val, _esc, _cls, _rep, _snk, _plu, _sng, _uid, _uli, _md, _tr, _tc, _atc, str_)
+              return _of
 
 
           def check_auth_contracts() -> AuthUser:

@@ -898,3 +898,62 @@ def test_v050_rate_limiter_export_parity_and_import_cycles() -> None:
             text=True,
         )
         assert res.returncode == 0
+
+
+def test_v051_strings_export_parity_non_shadowing_and_import_cycles() -> None:
+    support_pkg = importlib.import_module("swiftpy.support")
+    strings_mod = importlib.import_module("swiftpy.support.strings")
+    stringable_mod = importlib.import_module("swiftpy.support.stringable")
+    html_mod = importlib.import_module("swiftpy.support.html")
+    translation_pkg = importlib.import_module("swiftpy.translation")
+    validation_pkg = importlib.import_module("swiftpy.validation")
+
+    expected_support = {
+        "HtmlString",
+        "Str",
+        "Stringable",
+        "class_basename",
+        "e",
+        "pluralize",
+        "re_replace_array",
+        "singularize",
+        "snake_case",
+        "string",
+    }
+    expected_translation = {"__", "atrans_choice", "trans_choice"}
+    expected_all = expected_support | expected_translation
+
+    assert expected_all.issubset(set(top_level_all))
+    assert expected_all.issubset(set(helpers_all))
+    assert expected_all.issubset(set(helper_all))
+    assert expected_support.issubset(set(support_pkg.__all__))
+    assert expected_translation.issubset(set(translation_pkg.__all__))
+
+    for name in expected_all:
+        assert getattr(top_pkg, name) is getattr(helpers_pkg, name)
+        assert getattr(helpers_pkg, name) is getattr(helper_mod, name)
+
+    assert top_pkg.Str is strings_mod.Str is support_pkg.Str
+    assert top_pkg.Stringable is stringable_mod.Stringable is support_pkg.Stringable
+    assert top_pkg.HtmlString is html_mod.HtmlString is support_pkg.HtmlString
+    assert top_pkg.e is html_mod.e is support_pkg.e
+    assert top_pkg.__ is translation_pkg.__
+    assert top_pkg.trans_choice is translation_pkg.trans_choice
+    assert top_pkg.atrans_choice is translation_pkg.atrans_choice
+
+    # Critical non-shadowing guard: `swiftpy.str_` stays the validation rule factory
+    assert top_pkg.str_ is validation_pkg.str_
+
+    for snippet in (
+        "import swiftpy.support.strings, swiftpy.support.stringable, swiftpy.support.html, swiftpy.views, swiftpy.translation, swiftpy.database.orm.model, swiftpy",
+        "import swiftpy.database.orm.model, swiftpy.views.engine, swiftpy.translation, swiftpy.support.strings, swiftpy; assert swiftpy.str_ is swiftpy.validation.str_",
+        "from swiftpy import Str, Stringable, HtmlString, e, class_basename, re_replace_array, singularize, string, trans_choice, atrans_choice, __, str_; assert str_.__module__ == 'swiftpy.validation.rules.builtin'",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            cwd=os.getcwd(),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0
