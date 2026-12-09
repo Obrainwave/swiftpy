@@ -7,12 +7,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import stat
 import threading
 from collections import OrderedDict
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Mapping, Sized
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
@@ -126,6 +127,110 @@ def _is_debug_disabled(debug_flag: Any) -> bool:
 @lru_cache(maxsize=256)
 def _compile_replace_pattern(ordered_tokens: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile("|".join(re.escape(tok) for tok in ordered_tokens))
+
+
+_EXACT_COUNT_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*\{(-?\d+(?:\.\d+)?)\}\s*(.*)$",
+    re.DOTALL,
+)
+_INTERVAL_COUNT_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*([\[\]])\s*(\*|-?\d+(?:\.\d+)?)\s*,\s*(\*|-?\d+(?:\.\d+)?)\s*([\[\]])\s*(.*)$",
+    re.DOTALL,
+)
+
+
+def _coerce_choice_count(number: float | Sized) -> float:
+    if isinstance(number, bool):
+        raise TypeError("trans_choice() number cannot be a bool.")
+    if isinstance(number, (int, float)):
+        if not math.isfinite(number):
+            raise ValueError(f"trans_choice() number must be finite, got {number!r}.")
+        return number
+    if isinstance(number, (str, bytes, bytearray, memoryview)):
+        raise TypeError(
+            f"trans_choice() number must be numeric or a non-string Sized collection, got {type(number).__name__}."
+        )
+    if isinstance(number, Sized):
+        return len(number)
+    raise TypeError(
+        f"trans_choice() number must be numeric or Sized, got {type(number).__name__}."
+    )
+
+
+def _split_plural_segments(line: str) -> list[str]:
+    segments: list[str] = []
+    cur: list[str] = []
+    idx = 0
+    n = len(line)
+    while idx < n:
+        ch = line[idx]
+        if ch == "\\" and idx + 1 < n and line[idx + 1] == "|":
+            cur.append("|")
+            idx += 2
+            continue
+        if ch == "|":
+            segments.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        idx += 1
+    segments.append("".join(cur))
+    return segments
+
+
+def _select_plural_form(line: str, count: float) -> str:
+    segments = _split_plural_segments(line)
+    fallback_forms: list[str] = []
+
+    for segment in segments:
+        exact_match = _EXACT_COUNT_RE.match(segment)
+        if exact_match is not None:
+            target = float(exact_match.group(1))
+            if float(count) == target:
+                return exact_match.group(2)
+            continue
+
+        interval_match = _INTERVAL_COUNT_RE.match(segment)
+        if interval_match is not None:
+            left_br, raw_low, raw_high, right_br, body = interval_match.groups()
+            left_ok = (
+                True
+                if raw_low == "*"
+                else (
+                    float(count) >= float(raw_low)
+                    if left_br == "["
+                    else float(count) > float(raw_low)
+                )
+            )
+            right_ok = (
+                True
+                if raw_high == "*"
+                else (
+                    float(count) <= float(raw_high)
+                    if right_br == "]"
+                    else float(count) < float(raw_high)
+                )
+            )
+            if left_ok and right_ok:
+                return body
+            continue
+
+        fallback_forms.append(segment)
+
+    if not fallback_forms:
+        last_seg = segments[-1]
+        exact_match = _EXACT_COUNT_RE.match(last_seg)
+        if exact_match is not None:
+            return exact_match.group(2)
+        interval_match = _INTERVAL_COUNT_RE.match(last_seg)
+        if interval_match is not None:
+            return interval_match.group(5)
+        return last_seg
+
+    if len(fallback_forms) == 1:
+        return fallback_forms[0]
+    index = 0 if count == 1 else 1
+    return fallback_forms[min(index, len(fallback_forms) - 1)]
 
 
 def _apply_replacements(text: str, replace: Mapping[str, Any] | None) -> str:
@@ -564,6 +669,53 @@ class Translator:
             fallback=fallback,
         )
 
+    def choice(
+        self,
+        key: str,
+        number: float | Sized,
+        replace: Mapping[str, Any] | None = None,
+        locale: str | None = None,
+        *,
+        fallback: bool = True,
+    ) -> str:
+        """
+        Translate ``key`` using count-based pluralization and ``:count`` substitution.
+        """
+        count = _coerce_choice_count(number)
+        resolved = self._resolve_raw(key, locale=locale, fallback=fallback)
+        if resolved is None and "|" not in key:
+            return _apply_replacements(key, replace)
+
+        line = resolved if resolved is not None else key
+        chosen = _select_plural_form(line, count)
+        rep_map: dict[str, Any] = dict(replace) if replace is not None else {}
+        if "count" not in rep_map:
+            rep_map["count"] = int(count) if isinstance(count, int) or count.is_integer() else count
+        return _apply_replacements(chosen, rep_map)
+
+    async def achoice(
+        self,
+        key: str,
+        number: float | Sized,
+        replace: Mapping[str, Any] | None = None,
+        locale: str | None = None,
+        *,
+        fallback: bool = True,
+    ) -> str:
+        """
+        Translate ``key`` asynchronously with count-based pluralization without blocking on cold disk reads.
+        """
+        _coerce_choice_count(number)
+        effective_locale = _validate_locale(locale) if locale is not None else self.locale()
+        return await asyncio.to_thread(
+            self.choice,
+            key,
+            number,
+            replace,
+            effective_locale,
+            fallback=fallback,
+        )
+
     async def apreload(self) -> None:
         """Preload registered JSON catalogs off the asyncio event loop."""
         with self._lock:
@@ -607,9 +759,43 @@ async def atrans(
     return await Translator.get_instance().aget(key, replace=replace, locale=locale)
 
 
+def __(
+    key: str,
+    replace: Mapping[str, Any] | None = None,
+    locale: str | None = None,
+) -> str:
+    """Translate ``key`` using the active ``Translator`` instance (alias for ``trans()``)."""
+    return trans(key, replace=replace, locale=locale)
+
+
+def trans_choice(
+    key: str,
+    number: float | Sized,
+    replace: Mapping[str, Any] | None = None,
+    locale: str | None = None,
+) -> str:
+    """Translate ``key`` with count-based pluralization using the active ``Translator``."""
+    return Translator.get_instance().choice(key, number, replace=replace, locale=locale)
+
+
+async def atrans_choice(
+    key: str,
+    number: float | Sized,
+    replace: Mapping[str, Any] | None = None,
+    locale: str | None = None,
+) -> str:
+    """Translate ``key`` asynchronously with count-based pluralization."""
+    return await Translator.get_instance().achoice(
+        key, number, replace=replace, locale=locale
+    )
+
+
 __all__ = [
     "TranslationError",
     "Translator",
+    "__",
     "atrans",
+    "atrans_choice",
     "trans",
+    "trans_choice",
 ]

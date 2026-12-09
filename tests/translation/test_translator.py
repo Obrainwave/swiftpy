@@ -12,8 +12,11 @@ from swiftpy import (
     ServiceProvider,
     TranslationError,
     Translator,
+    __,
     atrans,
+    atrans_choice,
     trans,
+    trans_choice,
 )
 from swiftpy.console.cli import CLI
 from swiftpy.core.container import bind_container
@@ -226,3 +229,61 @@ async def test_translator_production_no_stat_caching_aget_and_startup_preload(
                 assert await atrans("fast::messages.hello", {"name": "Linus"}) == "Hi Linus"
     finally:
         await app.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_translator_choice_trans_choice_and_underscore_alias(
+    tmp_path: Path,
+) -> None:
+    lang_dir = tmp_path / "lang"
+    (lang_dir / "en").mkdir(parents=True)
+    (lang_dir / "fr").mkdir(parents=True)
+    (lang_dir / "en" / "messages.json").write_text(
+        json.dumps(
+            {
+                "welcome": "Welcome to our application",
+                "apples": "There is one apple|There are many apples",
+                "ranges": "{0} There are none|[1,19] There are some (:count)|[20,*] There are many (:count)",
+                "open": "]0,1[ fraction|[1,*] :count whole",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (lang_dir / "fr" / "messages.json").write_text(
+        json.dumps({"apples": "Il y a une pomme|Il y a plusieurs pommes"}),
+        encoding="utf-8",
+    )
+
+    app = Application(
+        config={"app": {"locale": "en", "fallback_locale": "en"}},
+        auto_discover_providers=False,
+        project_root=tmp_path,
+    )
+    app.boot()
+
+    with bind_container(app.container):
+        assert __("messages.welcome") == "Welcome to our application"
+        assert __("messages.missing") == "messages.missing"
+        assert __("Welcome to our application") == "Welcome to our application"
+
+        assert trans_choice("messages.apples", 1) == "There is one apple"
+        assert trans_choice("messages.apples", 5) == "There are many apples"
+        assert trans_choice("messages.apples", 0) == "There are many apples"
+        assert trans_choice("messages.apples", -2) == "There are many apples"
+        assert trans_choice("messages.apples", 2, locale="fr") == "Il y a plusieurs pommes"
+
+        assert trans_choice("messages.ranges", 0) == "There are none"
+        assert trans_choice("messages.ranges", 5) == "There are some (5)"
+        assert trans_choice("messages.ranges", 20) == "There are many (20)"
+        assert trans_choice("messages.ranges", ["a", "b"]) == "There are some (2)"
+        assert trans_choice("messages.ranges", {"a": 1, "b": 2}) == "There are some (2)"
+        assert await atrans_choice("messages.apples", 2, locale="fr") == "Il y a plusieurs pommes"
+
+        assert trans_choice("messages.open", 0.5) == "fraction"
+        assert trans_choice("messages.open", 1) == "1 whole"
+
+        assert trans_choice("messages.notifications", 3) == "messages.notifications"
+        assert await atrans_choice("messages.ranges", 30) == "There are many (30)"
+
+        with pytest.raises(TypeError, match="bool"):
+            trans_choice("messages.apples", True)

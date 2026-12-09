@@ -17,6 +17,8 @@ import pytest
 
 from swiftpy import (
     Application,
+    HtmlString,
+    Str,
     View,
     ViewEngine,
     ViewError,
@@ -668,3 +670,28 @@ async def test_view_fallback_fail_closed_single_eval_scalars_and_thread_caching(
     bad_reload: Any = "false"
     with pytest.raises(TypeError, match="auto_reload"):
         ViewEngine(views_dir, auto_reload=bad_reload)
+
+
+@pytest.mark.asyncio
+async def test_view_engine_renders_html_string_unescaped(tmp_path: Path) -> None:
+    views_dir = tmp_path / "views"
+    views_dir.mkdir(parents=True)
+    (views_dir / "rich.html").write_text("<div>{{ body }}</div>", encoding="utf-8")
+
+    engine = ViewEngine(views_dir)
+    safe_body = Str.of("<strong>Safe</strong>").to_html_string()
+    assert isinstance(safe_body, HtmlString)
+
+    # Plain str remains escaped; HtmlString renders unescaped in built-in fallback
+    with (
+        patch.object(view_engine_module, "jinja2", None),
+        patch.object(view_engine_module, "_jinja_sandbox_env_cls", None),
+    ):
+        assert await engine.render("rich", {"body": "<b>Escaped</b>"}) == "<div>&lt;b&gt;Escaped&lt;/b&gt;</div>"
+        assert await engine.render("rich", {"body": safe_body}) == "<div><strong>Safe</strong></div>"
+
+    # Also verify real Jinja2 SandboxedEnvironment if installed
+    if view_engine_module._REAL_JINJA2 is not None:
+        jinja_engine = ViewEngine(views_dir)
+        assert await jinja_engine.render("rich", {"body": "<b>Escaped</b>"}) == "<div>&lt;b&gt;Escaped&lt;/b&gt;</div>"
+        assert await jinja_engine.render("rich", {"body": safe_body}) == "<div><strong>Safe</strong></div>"

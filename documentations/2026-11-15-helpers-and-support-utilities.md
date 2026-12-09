@@ -2,7 +2,7 @@
 
 ## Introduction
 
-SwiftPY ships with a lightweight utility suite covering nested dictionaries/lists (`Arr`), locale-aware numbers/currencies (`Number`), filesystem paths, URL/redirect generation, flow control (`abort_if`, `throw_if`, `retry`, `@once`, `defer`), value/date/request/validation helpers (`blank`, `filled`, `literal`, `tap`, `atap`, `transform`, `atransform`, `now`, `today`, `request`, `app`, `validator`), HTML views (`view`, `View`, `ViewEngine`), benchmarking & timing (`Benchmark`, `Sleep`, `Timebox`), immutable URIs (`Uri`), debugging (`dump`, `dd`), encryption (`encrypt`, `decrypt`), strings, and password hashes.
+SwiftPY ships with a lightweight utility suite covering nested dictionaries/lists (`Arr`), locale-aware numbers/currencies (`Number`), rich strings & fluent pipelines (`Str`, `Stringable`, `HtmlString`, `e()`, see [Strings & Fluent Strings](2026-12-08-strings-and-fluent-strings.md)), filesystem paths, URL/redirect generation, flow control (`abort_if`, `throw_if`, `retry`, `@once`, `defer`), value/date/request/validation helpers (`blank`, `filled`, `literal`, `tap`, `atap`, `transform`, `atransform`, `now`, `today`, `request`, `app`, `validator`), HTML views (`view`, `View`, `ViewEngine`), benchmarking & timing (`Benchmark`, `Sleep`, `Timebox`), immutable URIs (`Uri`), debugging (`dump`, `dd`), encryption (`encrypt`, `decrypt`), and password hashes.
 
 All primary utilities are exported from `swiftpy.support`, `swiftpy.helpers`, and lazily from top-level `swiftpy`:
 
@@ -167,11 +167,11 @@ Arr.where_not_null({"a": 0, "b": None})           # {"a": 0}
 
 # Extract nested values across dicts, ORM Models, or BaseSchemas
 devs = [
-    {"developer": {"id": 1, "name": "Taylor"}},
+    {"developer": {"id": 1, "name": "Akeem"}},
     {"developer": {"id": 2, "name": "Abigail"}},
 ]
-Arr.pluck(devs, "developer.name")                 # ["Taylor", "Abigail"]
-Arr.pluck(devs, "developer.name", "developer.id") # {1: "Taylor", 2: "Abigail"}
+Arr.pluck(devs, "developer.name")                 # ["Akeem", "Abigail"]
+Arr.pluck(devs, "developer.name", "developer.id") # {1: "Akeem", 2: "Abigail"}
 
 # Project selected keys from each record (omitting absent keys cleanly)
 products = [
@@ -252,8 +252,8 @@ Arr.join(["Tailwind", "Alpine", "Laravel", "Livewire"], ", ", ", and ")
 # "Tailwind, Alpine, Laravel, and Livewire"
 
 # RFC 3986 bracketed query string encoding
-Arr.query({"name": "Taylor", "order": {"column": "created_at", "direction": "desc"}})
-# "name=Taylor&order%5Bcolumn%5D=created_at&order%5Bdirection%5D=desc"
+Arr.query({"name": "Akeem", "order": {"column": "created_at", "direction": "desc"}})
+# "name=Akeem&order%5Bcolumn%5D=created_at&order%5Bdirection%5D=desc"
 ```
 
 ---
@@ -730,4 +730,4 @@ replaced = uri.replace_query({"page": 1})
 
 ## Next Step
 
-Continue to [Outbound HTTP Client](2026-11-15-http-client.md), [Core Kernel, Lifecycle, Config & DI Container](2026-11-15-core-application-di-and-config.md), or [Active Record ORM & Relationships](2026-11-15-orm-models-and-relationships.md) to apply these helpers alongside `Http`, `ModelCollection`, `Request`, and `Config`.
+Continue to [Strings & Fluent Strings](2026-12-08-strings-and-fluent-strings.md), [Outbound HTTP Client](2026-11-15-http-client.md), [Core Kernel, Lifecycle, Config & DI Container](2026-11-15-core-application-di-and-config.md), or [Active Record ORM & Relationships](2026-11-15-orm-models-and-relationships.md) to apply these helpers alongside `Str`, `Stringable`, `Http`, `ModelCollection`, `Request`, and `Config`.

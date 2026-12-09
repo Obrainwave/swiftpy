@@ -55,9 +55,19 @@ from swiftpy.support.hashing import (
     verify_password,
     verify_password_async,
 )
+from swiftpy.support.html import HtmlString, e
 from swiftpy.support.number import Number
 from swiftpy.support.sleep import Sleep, SleepFake
-from swiftpy.support.strings import pluralize, snake_case
+from swiftpy.support.stringable import Stringable
+from swiftpy.support.strings import (
+    Str,
+    class_basename,
+    pluralize,
+    re_replace_array,
+    singularize,
+    snake_case,
+    string,
+)
 from swiftpy.support.timebox import Timebox
 from swiftpy.support.uri import Uri
 from swiftpy.support.values import (
@@ -72,8 +82,11 @@ from swiftpy.support.values import (
 from swiftpy.translation.translator import (
     TranslationError,
     Translator,
+    __,
     atrans,
+    atrans_choice,
     trans,
+    trans_choice,
 )
 from swiftpy.validation.form_request import FormRequest
 from swiftpy.validation.validator import validator
@@ -458,9 +471,12 @@ __all__ = [
     "DecryptException",
     "DeferredCallback",
     "DumpAndDie",
+    "HtmlString",
     "Number",
     "Sleep",
     "SleepFake",
+    "Str",
+    "Stringable",
     "Timebox",
     "TranslationError",
     "Translator",
@@ -471,6 +487,7 @@ __all__ = [
     "ViewEngine",
     "ViewError",
     "ViewNotFoundError",
+    "__",
     "abort",
     "abort_if",
     "abort_unless",
@@ -480,10 +497,12 @@ __all__ = [
     "asset",
     "atap",
     "atrans",
+    "atrans_choice",
     "atransform",
     "base_path",
     "blank",
     "cache",
+    "class_basename",
     "config",
     "config_path",
     "container",
@@ -495,6 +514,7 @@ __all__ = [
     "dispatch",
     "dispatcher",
     "dump",
+    "e",
     "encrypt",
     "env",
     "env_bool",
@@ -512,6 +532,7 @@ __all__ = [
     "public_path",
     "queue",
     "rate_limiter",
+    "re_replace_array",
     "redirect",
     "request",
     "resolve",
@@ -520,15 +541,18 @@ __all__ = [
     "scheduler",
     "secure_asset",
     "secure_url",
+    "singularize",
     "snake_case",
     "storage",
     "storage_path",
+    "string",
     "tap",
     "throw_if",
     "throw_unless",
     "to_action",
     "today",
     "trans",
+    "trans_choice",
     "transform",
     "validator",
     "verify_password",

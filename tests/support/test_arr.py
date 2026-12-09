@@ -477,12 +477,12 @@ def test_only_except_except_values_where_not_null_pluck_select() -> None:
 
     # pluck
     devs = [
-        {"developer": {"id": 1, "name": "Taylor"}},
+        {"developer": {"id": 1, "name": "Akeem"}},
         {"developer": {"id": 2, "name": "Abigail"}},
     ]
-    assert Arr.pluck(devs, "developer.name") == ["Taylor", "Abigail"]
+    assert Arr.pluck(devs, "developer.name") == ["Akeem", "Abigail"]
     assert Arr.pluck(devs, "developer.name", "developer.id") == {
-        1: "Taylor",
+        1: "Akeem",
         2: "Abigail",
     }
     # Literal dotted key & explicit path sequence & wildcard
@@ -737,9 +737,9 @@ async def test_predicates_mapping_sorting_slicing_sampling_and_query() -> None:
     # query
     assert (
         Arr.query(
-            {"name": "Taylor", "order": {"column": "created_at", "direction": "desc"}}
+            {"name": "Akeem", "order": {"column": "created_at", "direction": "desc"}}
         )
-        == "name=Taylor&order%5Bcolumn%5D=created_at&order%5Bdirection%5D=desc"
+        == "name=Akeem&order%5Bcolumn%5D=created_at&order%5Bdirection%5D=desc"
     )
     assert (
         Arr.query(

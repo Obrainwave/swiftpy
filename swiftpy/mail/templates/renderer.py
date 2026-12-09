@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from swiftpy.mail.exceptions import MailValidationError
+from swiftpy.support.html import HtmlString
 
 
 class _Jinja2Module(Protocol):
@@ -171,6 +172,8 @@ class MailTemplateRenderer:
             var_path = match.group(1)
             val = _resolve_nested(var_path)
             if val is not None:
+                if escape_html and isinstance(val, HtmlString):
+                    return val.to_html()
                 val_str = str(val)
                 return html.escape(val_str, quote=True) if escape_html else val_str
             # Missing variable renders as empty string to avoid leaking placeholders

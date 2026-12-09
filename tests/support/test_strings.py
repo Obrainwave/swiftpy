@@ -4,7 +4,7 @@ import pytest
 
 from swiftpy import helpers
 from swiftpy.database.orm.model import Model
-from swiftpy.support.strings import pluralize, snake_case
+from swiftpy.support.strings import pluralize, singularize, snake_case
 
 
 class TestSnakeCase:
@@ -101,3 +101,7 @@ class TestPluralize:
     def test_helper_reexport_parity(self) -> None:
         assert helpers.helper.pluralize("person") == pluralize("person")
         assert helpers.pluralize("person") == pluralize("person")
+        assert helpers.singularize("people") == singularize("people")
+        assert singularize("user_profiles") == "user_profile"
+        assert singularize("Children") == "Child"
+        assert singularize("feedback") == "feedback"

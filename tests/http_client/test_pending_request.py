@@ -34,7 +34,7 @@ async def test_all_http_verbs_and_default_json_encoding() -> None:
                 req.content,
             )
         )
-        return httpx.Response(200, json={"method": req.method, "name": "Taylor"})
+        return httpx.Response(200, json={"method": req.method, "name": "Akeem"})
 
     transport = httpx.MockTransport(handler)
     client = Http.with_options({"transport": transport})
@@ -42,8 +42,8 @@ async def test_all_http_verbs_and_default_json_encoding() -> None:
     r_head = await client.head("https://api.test/ping", {"v": 1})
     assert r_head.ok()
 
-    r_get = await client.get("https://api.test/users", {"name": "Taylor", "page": 1})
-    assert r_get["name"] == "Taylor"
+    r_get = await client.get("https://api.test/users", {"name": "Akeem", "page": 1})
+    assert r_get["name"] == "Akeem"
 
     r_post = await client.post(
         "https://api.test/users",
@@ -62,7 +62,7 @@ async def test_all_http_verbs_and_default_json_encoding() -> None:
 
     assert seen[0][0] == "HEAD"
     assert seen[0][1] == "https://api.test/ping?v=1"
-    assert seen[1][1] == "https://api.test/users?name=Taylor&page=1"
+    assert seen[1][1] == "https://api.test/users?name=Akeem&page=1"
     assert seen[2][0] == "POST"
     assert "application/json" in seen[2][2]
     assert json.loads(seen[2][3].decode()) == {
@@ -173,7 +173,7 @@ async def test_form_raw_body_multipart_attach_headers_and_uri_templates(
         Http.with_headers({"X-Original": "foo"})
         .replace_headers({"X-Replacement": "bar"})
         .accept_json()
-        .post("https://api.test/hdrs", {"name": "Taylor"})
+        .post("https://api.test/hdrs", {"name": "Akeem"})
     )
     assert "x-original" not in captured[-1][2]
     assert captured[-1][2]["x-replacement"] == "bar"
@@ -203,10 +203,10 @@ async def test_basic_digest_and_bearer_auth() -> None:
 
     Http.global_options({"transport": httpx.MockTransport(auth_handler)})
 
-    r_basic = await Http.with_basic_auth("taylor@example.com", "secret").post(
+    r_basic = await Http.with_basic_auth("Akeem@example.com", "secret").post(
         "https://api.test/basic"
     )
-    assert r_basic.json("auth") == "Basic dGF5bG9yQGV4YW1wbGUuY29tOnNlY3JldA=="
+    assert r_basic.json("auth") == "Basic QWtlZW1AZXhhbXBsZS5jb206c2VjcmV0"
 
     r_token = await Http.with_token("my-secret-tok").post("https://api.test/token")
     assert r_token.json("auth") == "Bearer my-secret-tok"
@@ -220,7 +220,7 @@ async def test_basic_digest_and_bearer_auth() -> None:
     assert r_switched.json("auth") == "Token override"
 
     # Full 401 Digest challenge-response roundtrip
-    r_digest = await Http.with_digest_auth("taylor@example.com", "secret").post(
+    r_digest = await Http.with_digest_auth("Akeem@example.com", "secret").post(
         "https://api.test/digest"
     )
     assert r_digest.ok()

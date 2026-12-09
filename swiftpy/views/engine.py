@@ -25,6 +25,7 @@ from swiftpy.core.container import get_container
 from swiftpy.filesystem.exceptions import PathTraversalError
 from swiftpy.filesystem.paths import PathNormalizer
 from swiftpy.http.response import Response, ResponseHeaders
+from swiftpy.support.html import HtmlString
 from swiftpy.views.components import (
     ViewComponent,
     resolve_component_from_namespace,
@@ -224,7 +225,7 @@ def _is_debug_disabled(raw_debug: object) -> bool:
 
 
 def _validate_jinja_output_value(value: Any, *, depth: int = 0) -> None:
-    if value is None or isinstance(value, _JINJA_SAFE_SCALAR_TYPES):
+    if value is None or isinstance(value, (*_JINJA_SAFE_SCALAR_TYPES, HtmlString)):
         return
     if inspect.isroutine(value) or inspect.isclass(value):
         raise ViewError(
@@ -315,6 +316,8 @@ def _render_fallback_string(template_str: str, context: Mapping[str, Any]) -> st
             val = _resolve_nested(path)
             if val is None:
                 return ""
+            if isinstance(val, HtmlString):
+                return val.to_html()
             if not isinstance(val, _FALLBACK_SCALAR_TYPES):
                 raise ViewError(
                     f"Failed to render template variable '{path}': value of type "

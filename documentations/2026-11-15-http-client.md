@@ -117,11 +117,11 @@ created = await Http.post(
 For `GET` / `HEAD` query strings, pass a dictionary as the second argument or chain `with_query_parameters()`:
 
 ```python
-page1 = await Http.get("https://api.example.com/users", {"name": "Taylor", "page": 1})
+page1 = await Http.get("https://api.example.com/users", {"name": "Akeem", "page": 1})
 
 filtered = (
     await Http.retry(3, 100)
-    .with_query_parameters({"name": "Taylor", "page": 1})
+    .with_query_parameters({"name": "Akeem", "page": 1})
     .get("https://api.example.com/users")
 )
 ```
@@ -184,12 +184,12 @@ replaced = await (
     Http.with_headers({"X-Original": "foo"})
     .replace_headers({"X-Replacement": "bar"})
     .accept("application/vnd.api+json")
-    .post("https://api.example.com/users", {"name": "Taylor"})
+    .post("https://api.example.com/users", {"name": "Akeem"})
 )
 
 # Authentication helpers
-await Http.with_basic_auth("taylor@example.com", "secret").post("https://api.example.com/login")
-await Http.with_digest_auth("taylor@example.com", "secret").post("https://api.example.com/digest")
+await Http.with_basic_auth("Akeem@example.com", "secret").post("https://api.example.com/login")
+await Http.with_digest_auth("Akeem@example.com", "secret").post("https://api.example.com/digest")
 await Http.with_token("api-token").post("https://api.example.com/items")
 
 # Timeouts (seconds) — raises ConnectionException when exceeded
