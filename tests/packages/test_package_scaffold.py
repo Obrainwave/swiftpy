@@ -30,6 +30,7 @@ def test_swiftpy_package_scaffold_with_all_features_and_security(
 
     pyproject = tomllib.loads((pkg_dir / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["project"]["name"] == "swiftpy-courier"
+    assert "swiftpy-framework>=0.5.2" in pyproject["project"]["dependencies"]
     assert pyproject["project"]["entry-points"]["swiftpy.providers"] == {
         "swiftpy_courier": "swiftpy_courier.service_provider:SwiftpyCourierServiceProvider"
     }

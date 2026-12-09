@@ -268,7 +268,7 @@ OPENAI_MODEL=gpt-4o
 ANTHROPIC_API_KEY=
 ANTHROPIC_MODEL=claude-3-5-sonnet-20241022
 
-# Image Processing (optional [images] extra: pillow>=11.3.0)
+# Image Processing (Pillow included by default)
 IMAGE_DRIVER=pillow
 IMAGE_MAX_PIXELS=25000000
 IMAGE_MAX_DIMENSION=16384
@@ -1792,10 +1792,11 @@ version = "0.1.0"
 description = "A SwiftPY web application"
 requires-python = ">=3.12"
 dependencies = [
-    "swiftpy-framework>=0.5.1",
+    "swiftpy-framework>=0.5.2",
     "uvicorn[standard]>=0.52.4",
     "asyncpg>=0.30.0",
     "redis>=8.1.0",
+    "pillow>=11.3.0",
 ]
 
 [dependency-groups]

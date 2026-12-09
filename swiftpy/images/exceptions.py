@@ -10,7 +10,7 @@ class ImageException(Exception):
 
 
 class ImageDependencyError(ImageException, ImportError):
-    """Raised when the optional Pillow imaging backend is not installed."""
+    """Raised when the Pillow imaging backend is not available in the runtime environment."""
 
 
 class ImageSourceError(ImageException):

@@ -267,7 +267,7 @@ Key `UploadedFile` & `FileValidator` rules:
   - `await upload.store(directory, disk=...)` generates a collision-resistant hex filename while keeping a sanitized extension.
   - `await upload.store_as(directory, filename, disk=...)` writes with an explicit normalized relative name.
   - `await upload.save(destination, base_dir=...)` writes directly to a local filesystem path while rejecting `..`, null bytes, symlinks, and escapes outside `base_dir` (or `Path.cwd()` for relative targets).
-- **Image processing integration:** Read and transform stored or uploaded images fluently via `Storage.disk("public").image("avatars/photo.jpg")`, `Storage.image("avatars/photo.jpg")`, `Image.from_storage(...)`, or `await request.image("avatar")` (requires `swiftpy-framework[images]`). See [Fluent Image Manipulation](2026-11-15-images.md).
+- **Image processing integration:** Read and transform stored or uploaded images fluently via `Storage.disk("public").image("avatars/photo.jpg")`, `Storage.image("avatars/photo.jpg")`, `Image.from_storage(...)`, or `await request.image("avatar")`. See [Fluent Image Manipulation](2026-11-15-images.md).
 
 ### 4. Composing & Sending Mail (`Mail`, `Mailable`, `MailMessage` & `Attachment`)
 
