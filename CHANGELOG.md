@@ -4,6 +4,17 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-09
+
+### Changed
+- **Out-of-the-Box Image Manipulation Support (`pyproject.toml`, `swiftpy/console/commands/new.py`, `swiftpy/images/`):**
+  - Promoted `pillow>=11.3.0` from an optional extra into `swiftpy-framework`'s core `[project].dependencies` (removing the duplicate entry from `[dependency-groups].dev`), so fluent image manipulation (`Image`, `request.image()`, `Storage.image()`) works out of the box for both minimal apps and scaffolded projects without a separate `pip install "swiftpy-framework[images]"` step.
+  - Updated `swiftpy new` (`_get_pyproject_toml` and `ENV_EXAMPLE_CONTENT`) and root `.env.example` to scaffold `"swiftpy-framework>=0.5.2"` and `"pillow>=11.3.0"` directly alongside `config/images.py`, and updated `swiftpy package` to target `"swiftpy-framework>=0.5.2"`.
+  - Preserved `[project.optional-dependencies].images = ["pillow>=11.3.0"]` as a backward-compatible alias and preserved `ImageDependencyError` with updated remediation guidance (`swiftpy-framework>=0.5.2` / `pillow>=11.3.0`) for stripped or pre-v0.4.8 environments.
+- **CI, Tests & Documentation:**
+  - Updated `.github/workflows/ci.yml` wheel smoke verification to assert real `Image` WebP encoding directly on the base `dist/*.whl` wheel (while keeping a backward-compatibility install check for `dist/*.whl[images]`).
+  - Updated `tests/images/test_storage_and_lifecycle.py`, `tests/console/test_new_command.py`, `tests/console/test_phase9_cli_remediation.py`, `tests/packages/test_package_scaffold.py`, [Fluent Image Manipulation](documentations/2026-11-15-images.md), [Installation & Quick Start](documentations/2026-11-14-installation-quick-start.md), [Filesystem Storage, Uploads & Mail](documentations/2026-11-15-filesystem-storage-and-mail.md), [HTTP Requests & Responses](documentations/2026-11-20-request-and-responses.md), [README.md](README.md), and `uv.lock` for `0.5.2`.
+
 ## [0.5.1] - 2026-12-08
 
 ### Added

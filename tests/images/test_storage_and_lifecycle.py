@@ -288,7 +288,9 @@ async def test_missing_pillow_raises_actionable_dependency_error(
 ) -> None:
     monkeypatch.setattr(pillow_driver_mod, "_PIL_AVAILABLE", False)
     img = Image.from_bytes(make_solid_png(10, 10))
-    with pytest.raises(ImageDependencyError, match=r"swiftpy-framework\[images\]"):
+    with pytest.raises(
+        ImageDependencyError, match=r"swiftpy-framework>=0\.5\.2.*pillow>=11\.3\.0"
+    ):
         await img.to_bytes()
 
     with pytest.raises(ImportError):

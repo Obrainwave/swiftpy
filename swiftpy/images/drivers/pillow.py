@@ -37,7 +37,8 @@ if TYPE_CHECKING:
     from PIL.Image import Image as PilImage
 
 _INSTALL_HINT: Final[str] = (
-    'Pillow is required for image processing. Install with: pip install "swiftpy-framework[images]"'
+    "Pillow is required for image processing. Upgrade to swiftpy-framework>=0.5.2 "
+    'or install Pillow with: pip install "pillow>=11.3.0"'
 )
 _ALPHA_MODES: Final[frozenset[str]] = frozenset({"RGBA", "LA", "PA", "RGBa", "La"})
 

@@ -106,7 +106,9 @@ jobs:
           (
             cd /tmp && /tmp/swiftpy-wheel-smoke/bin/python -c '
           import asyncio
+          import io
           import pathlib
+          from PIL import Image as PILImage
           import swiftpy
           import swiftpy.testing
           from swiftpy import (
@@ -300,12 +302,14 @@ jobs:
               assert issubclass(ConnectionException, HttpClientException)
               assert issubclass(BatchInProgressException, HttpClientException)
               assert swiftpy.image.__module__ == "swiftpy.validation.rules.file"
-              lazy_img = Image.from_bytes(b"abc").cover(10, 10).to_webp().quality(80)
-              try:
-                  await lazy_img.to_bytes()
-                  assert False, "Expected ImageDependencyError without [images] extra"
-              except ImageDependencyError:
-                  pass
+              assert issubclass(ImageDependencyError, ImportError)
+              img_buf = io.BytesIO()
+              PILImage.new("RGBA", (20, 10), (255, 0, 0, 255)).save(img_buf, format="PNG")
+              out_img = Image.from_bytes(img_buf.getvalue()).cover(12, 12).to_webp().quality(80)
+              assert len(await out_img.to_bytes()) > 0
+              assert await out_img.dimensions() == (12, 12)
+              assert await out_img.mime_type() == "image/webp"
+              assert await out_img.extension() == "webp"
               assert trans("hello.world") == "hello.world"
               assert await atrans("hello.world") == "hello.world"
               assert isinstance(Translator.get_instance(), Translator)

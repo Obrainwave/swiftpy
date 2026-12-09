@@ -485,6 +485,8 @@ def test_scaffolded_packaging_and_plain_mypy_config(
 
     pyproject = (app_dir / "pyproject.toml").read_text(encoding="utf-8")
     assert "[build-system]" in pyproject
+    assert '"swiftpy-framework>=0.5.2"' in pyproject
+    assert '"pillow>=11.3.0"' in pyproject
     assert "[tool.setuptools.packages.find]" in pyproject
     assert "[tool.mypy]" in pyproject
     assert "[[tool.mypy.overrides]]" in pyproject
@@ -512,6 +514,9 @@ def test_scaffolded_packaging_and_plain_mypy_config(
     env_example = (app_dir / ".env.example").read_text(encoding="utf-8")
     assert "\nDB_DATABASE=pkg_app\n" in env_example
     assert "\nCACHE_LIMITER=\n" in env_example
+    assert "# Image Processing (Pillow included by default)\n" in env_example
+    assert "optional [images] extra" not in env_example
+    assert "\nIMAGE_DRIVER=pillow\n" in env_example
     assert "\nJWT_ACCESS_TTL=3600\n" in env_example
     assert "\nJWT_REFRESH_TTL=604800\n" in env_example
     cache_cfg = (app_dir / "config" / "cache.py").read_text(encoding="utf-8")
