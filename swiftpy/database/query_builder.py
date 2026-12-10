@@ -505,7 +505,7 @@ class QueryBuilder:
         return cloned
 
     def allow_all(self) -> QueryBuilder:
-        """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause (Decision D-10)."""
+        """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause ."""
         self._allow_all = True
         return self
 

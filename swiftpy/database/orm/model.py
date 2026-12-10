@@ -348,7 +348,7 @@ class ModelQueryBuilder[T: Model]:
         self._compiled_builder().dd_raw_sql()
 
     def allow_all(self) -> ModelQueryBuilder[T]:
-        """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause (Decision D-10)."""
+        """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause ."""
         self.builder.allow_all()
         return self
 
@@ -2357,7 +2357,6 @@ class Model:
         if guarded is None and fillable is None:
             raise MassAssignmentError(
                 f"Model '{self.__class__.__name__}' has no __fillable__ or __guarded__ declared; "
-                "mass assignment is denied by default (Decision D-4). "
                 "Declare __fillable__ or set __guarded__ = []."
             )
 

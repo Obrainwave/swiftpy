@@ -1430,7 +1430,7 @@ class Application:
         scope: dict[str, Any] | None = None,
     ) -> bool:
         """
-        Validate incoming WebSocket Origin against allowed_origins or same-origin policy (Decision D-14).
+        Validate incoming WebSocket Origin against allowed_origins or same-origin policy ).
         If origin is None (non-browser clients like mobile/CLI/tests without Origin), allow.
         If allowed_origins is configured:
           - If "*" in allowed_origins: allow all.
@@ -2035,7 +2035,7 @@ class Application:
                             await connection.close(code=1000, reason="Not Found")
                             return
 
-                        # 1. Origin validation (Decision D-14)
+                        # 1. Origin validation )
                         host_header = connection.headers.get("host")
                         if not self._is_origin_allowed(connection.origin, host_header, connection.scope):
                             await connection.close(code=1008, reason="Origin not allowed")

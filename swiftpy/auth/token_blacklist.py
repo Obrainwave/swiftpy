@@ -47,7 +47,7 @@ def _validate_positive_ttl(ttl: int | None) -> int | None:
 
 class TokenBlacklist(BaseTokenBlacklist):
     """
-    Redis-backed token revocation list for JWT logout and invalidation (Decision D-1, P2-A3).
+    Redis-backed token revocation list for JWT logout and invalidation.
 
     Keys are stored with a TTL capped at min(exp - now, max_token_lifetime),
     ensuring Redis automatically reclaims memory once the token would have

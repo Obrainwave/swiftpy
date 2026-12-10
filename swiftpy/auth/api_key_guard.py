@@ -48,7 +48,7 @@ def _validate_pepper_bytes(pepper: str | bytes, *, source: str = "AUTH_KEY_PEPPE
 
 def get_server_pepper(config: Config | None = None) -> bytes:
     """
-    Retrieve the server pepper used for HMAC-SHA256 API key hashing (Decision D-2).
+    Retrieve the server pepper used for HMAC-SHA256 API key hashing .
 
     In production (debug=False), fails fast if AUTH_KEY_PEPPER is missing or <32 bytes.
     In debug/development mode, binds an isolated ephemeral pepper onto the resolved Config.
@@ -106,7 +106,7 @@ def get_server_pepper(config: Config | None = None) -> bytes:
 
 def generate_api_key(prefix: str = "sk_live_") -> tuple[str, str, str]:
     """
-    Generate a new API key pair adhering to the prefix.secret format (Decision D-2).
+    Generate a new API key pair adhering to the prefix.secret format .
 
     Returns:
         tuple[str, str, str]: (full_key, key_prefix, secret)
@@ -131,7 +131,7 @@ def hash_api_key(
     config: Config | None = None,
 ) -> str:
     """
-    Hash an API key secret using HMAC-SHA256 with the server pepper (Decision D-2).
+    Hash an API key secret using HMAC-SHA256 with the server pepper .
     Defaults to get_server_pepper(config) when pepper is omitted; uses legacy bcrypt
     only when rounds is explicitly requested without a pepper.
     """
@@ -206,7 +206,7 @@ async def require_api_key(
     key_validator: Callable[[str], Awaitable[Any]] | None = None,
 ) -> dict[str, Any]:
     """
-    Parse an API key from request headers or WebSocket credentials and validate it against the database (Decision D-2).
+    Parse an API key from request headers or WebSocket credentials and validate it against the database .
 
     Enforces:
       1. Strict '<prefix>.<secret>' key format (legacy unsegmented keys are rejected upfront)
@@ -318,7 +318,7 @@ async def require_api_key(
     valid_prefix_col = validate_identifier(prefix_column, param_name="prefix_column")
     hash_column = validate_identifier(hash_column, param_name="column")
 
-    # 5. Enforce '<prefix>.<secret>' format (Decision D-2); reject legacy unsegmented keys upfront
+    # 5. Enforce '<prefix>.<secret>' format ; reject legacy unsegmented keys upfront
     if "." not in raw_key:
         raise InvalidApiKeyError(
             "Invalid API key format. Expected '<prefix>.<secret>'."
@@ -432,7 +432,7 @@ async def require_api_key(
 
 class ApiKeyGuard(Middleware):
     """
-    Middleware adapter for API key authentication (Decision D-2).
+    Middleware adapter for API key authentication .
     Applies require_api_key() and handles AuthenticationError (401) or
     AuthenticationServiceUnavailableError (503).
     """
