@@ -55,7 +55,7 @@ if TYPE_CHECKING:
         pass
 
 
-class _BillingError(Exception):
+class _WorkflowError(Exception):
     pass
 
 
@@ -63,7 +63,7 @@ class _AuditError(Exception):
     pass
 
 
-class _SubBillingError(_BillingError):
+class _SubWorkflowError(_WorkflowError):
     pass
 
 
@@ -97,12 +97,12 @@ class _UnregisteredService:
 
 
 class _ContextualError(Exception):
-    def __init__(self, order_id: int) -> None:
-        self.order_id = order_id
-        super().__init__(f"order {order_id} failed")
+    def __init__(self, job_id: int) -> None:
+        self.job_id = job_id
+        super().__init__(f"order {job_id} failed")
 
     def context(self) -> dict[str, Any]:
-        return {"order_id": self.order_id, "source": "exception"}
+        return {"job_id": self.job_id, "source": "exception"}
 
 
 class _AsyncReportRenderError(Exception):
@@ -182,13 +182,13 @@ async def test_report_callbacks_stop_return_false_di_and_sync_async_paths(
 
     order: list[str] = []
 
-    def first_union(exc: _BillingError | _AuditError, svc: _TelemetryService) -> None:
+    def first_union(exc: _WorkflowError | _AuditError, svc: _TelemetryService) -> None:
         order.append(f"union:{type(exc).__name__}")
         svc.events.append(("union", str(exc)))
 
     rep_handle = handler.report(first_union)
     assert isinstance(rep_handle, ReportableHandler)
-    assert rep_handle.target_types == (_BillingError, _AuditError)
+    assert rep_handle.target_types == (_WorkflowError, _AuditError)
 
     def explicit_audit(exc: _AuditError) -> bool:
         order.append(f"explicit:{exc}")
@@ -204,9 +204,20 @@ async def test_report_callbacks_stop_return_false_di_and_sync_async_paths(
 
     order.clear()
     caplog.clear()
-    await handler.report_exception(_SubBillingError("b1"))
-    assert order == ["union:_SubBillingError", "zero_arg"]
-    assert len([r for r in caplog.records if "b1" in r.getMessage()]) == 1
+    await handler.report_exception(_SubWorkflowError("b1"))
+    assert order == ["union:_SubWorkflowError", "zero_arg"]
+    assert (
+        len(
+            [
+                r
+                for r in caplog.records
+                if r.getMessage() == "Unhandled exception reported"
+                and isinstance(r.exc_info, tuple)
+                and str(r.exc_info[1]) == "b1"
+            ]
+        )
+        == 1
+    )
 
     # .stop() halts subsequent callbacks AND default logging
     def stop_cb(_exc: Exception) -> None:
@@ -215,8 +226,8 @@ async def test_report_callbacks_stop_return_false_di_and_sync_async_paths(
     handler.report(stop_cb).stop()
     order.clear()
     caplog.clear()
-    await handler.report_exception(_BillingError("stopped"))
-    assert order == ["union:_BillingError", "zero_arg", "stopper"]
+    await handler.report_exception(_WorkflowError("stopped"))
+    assert order == ["union:_WorkflowError", "zero_arg", "stopper"]
     assert caplog.records == []
 
 
@@ -227,7 +238,7 @@ async def test_report_false_without_type_ignore_stops_propagation(
     handler = ExceptionHandler()
     seen: list[str] = []
 
-    def handle_err(exc: _BillingError) -> bool:
+    def handle_err(exc: _WorkflowError) -> bool:
         seen.append(str(exc))
         return False
 
@@ -238,7 +249,7 @@ async def test_report_false_without_type_ignore_stops_propagation(
     handler.report(after_cb)
 
     caplog.clear()
-    await handler.report_exception(_BillingError("halted"))
+    await handler.report_exception(_WorkflowError("halted"))
     assert seen == ["halted"]
     assert caplog.records == []
 
@@ -312,7 +323,7 @@ async def test_dont_report_duplicates_including_slotted_exceptions(
 
     handler.report(record_call)
 
-    normal_exc = _BillingError("once-only")
+    normal_exc = _WorkflowError("once-only")
     await handler.report_exception(normal_exc)
     await handler.report_exception(normal_exc)
     assert calls == ["once-only"]
@@ -330,7 +341,7 @@ async def test_level_override_and_context_enrichment_with_user_isolation(
     caplog.set_level(logging.DEBUG, logger="swiftpy.core.exceptions")
     handler = ExceptionHandler()
     handler.level(_ContextualError, "critical")
-    handler.level(_BillingError, logging.WARNING)
+    handler.level(_WorkflowError, logging.WARNING)
 
     handler.context(lambda: {"env": "test", "source": "global", "token": "secret-val"})
 
@@ -356,13 +367,15 @@ async def test_level_override_and_context_enrichment_with_user_isolation(
     assert len(records) == 1
     assert records[0].levelno == logging.CRITICAL
     msg = records[0].getMessage()
-    assert "order_id" in msg
+    assert "job_id" in msg
     assert '"source": "exception"' in msg
     assert '"trace_id": "abc-123"' in msg
     assert '"user_id": 77' in msg
+    assert '"token": "[REDACTED]"' in msg
+    assert "secret-val" not in msg
 
     caplog.clear()
-    await handler.report_exception(_BillingError("warn-me"))
+    await handler.report_exception(_WorkflowError("warn-me"))
     warn_records = [r for r in caplog.records if r.name == "swiftpy.core.exceptions"]
     assert len(warn_records) == 1
     assert warn_records[0].levelno == logging.WARNING
@@ -382,7 +395,7 @@ async def test_throttle_with_lottery_and_limit_fake(
     handler.report(record_reported).stop()
 
     def decide(exc: Exception) -> Lottery | Limit | None:
-        if isinstance(exc, _BillingError):
+        if isinstance(exc, _WorkflowError):
             return Lottery.odds(1, 100)
         if isinstance(exc, _AuditError):
             return Limit.per_minute(2).by(f"audit:{exc}")
@@ -391,11 +404,11 @@ async def test_throttle_with_lottery_and_limit_fake(
     handler.throttle(decide)
 
     with Lottery.always_lose():
-        await handler.report_exception(_BillingError("drop"))
+        await handler.report_exception(_WorkflowError("drop"))
     assert reported == []
 
     with Lottery.always_win():
-        await handler.report_exception(_BillingError("keep"))
+        await handler.report_exception(_WorkflowError("keep"))
     assert reported == ["keep"]
 
     reported.clear()
@@ -444,10 +457,10 @@ async def test_render_callbacks_exc_render_di_respond_and_dd_safety(
     telemetry = _TelemetryService()
     app.container.instance(_TelemetryService, telemetry)
 
-    def render_billing(exc: _BillingError, request: Request) -> Response | None:
+    def render_workflow(exc: _WorkflowError, request: Request) -> Response | None:
         if exc.args and exc.args[0] == "skip":
             return None
-        return json_response({"billing": str(exc), "path": request.path}, status_code=402)
+        return json_response({"workflow": str(exc), "path": request.path}, status_code=402)
 
     def add_handled_header(
         resp: Response, exc: Exception, _req: Request
@@ -460,19 +473,19 @@ async def test_render_callbacks_exc_render_di_respond_and_dd_safety(
 
     app.with_exceptions(
         lambda h: (
-            h.render(render_billing)
+            h.render(render_workflow)
             .render(HttpException, leaked_http)
             .respond(add_handled_header)
         )
     )
 
-    @app.get("/billing")
-    async def billing_route() -> Response:
-        raise _BillingError("declined")
+    @app.get("/workflow")
+    async def workflow_route() -> Response:
+        raise _WorkflowError("declined")
 
-    @app.get("/billing-skip")
-    async def billing_skip_route() -> Response:
-        raise _BillingError("skip")
+    @app.get("/workflow-skip")
+    async def workflow_skip_route() -> Response:
+        raise _WorkflowError("skip")
 
     @app.get("/domain-render")
     async def domain_render_route() -> Response:
@@ -488,12 +501,12 @@ async def test_render_callbacks_exc_render_di_respond_and_dd_safety(
         return Response("unreachable")
 
     async with TestClient(app) as client:
-        r1 = await client.get("/billing")
+        r1 = await client.get("/workflow")
         assert r1.status_code == 402
-        assert r1.json() == {"billing": "declined", "path": "/billing"}
-        assert r1.headers.get("x-handled-exc") == "_BillingError"
+        assert r1.json() == {"workflow": "declined", "path": "/workflow"}
+        assert r1.headers.get("x-handled-exc") == "_WorkflowError"
 
-        r2 = await client.get("/billing-skip")
+        r2 = await client.get("/workflow-skip")
         assert r2.status_code == 500
         assert r2.json() == {"detail": "Internal Server Error"}
 
@@ -636,7 +649,7 @@ async def test_concurrent_request_context_isolation_in_exception_reporting() -> 
     await asyncio.gather(*(worker(i) for i in range(1, 15)))
     assert len(seen_contexts) == 14
     for ctx in seen_contexts:
-        assert ctx["order_id"] == ctx["user_id"]
+        assert ctx["job_id"] == ctx["user_id"]
 
 
 def test_import_orders_have_no_circular_imports() -> None:
@@ -673,7 +686,7 @@ async def test_throttle_buckets_unlimited_exact_boundary_none_and_async() -> Non
 
     async def async_cb(exc: Exception) -> Limit | None:
         await asyncio.sleep(0)
-        if isinstance(exc, _BillingError):
+        if isinstance(exc, _WorkflowError):
             if str(exc).startswith("keyed:"):
                 return Limit.per_minute(1).by(str(exc))
             return Limit.per_minute(1)
@@ -684,32 +697,32 @@ async def test_throttle_buckets_unlimited_exact_boundary_none_and_async() -> Non
     handler.throttle(first_cb).throttle(async_cb)
 
     with RateLimiter.fake() as fake:
-        await handler.report_exception(_BillingError("one"))
-        await handler.report_exception(_BillingError("two"))
-        assert recorded == ["_BillingError:one"]
+        await handler.report_exception(_WorkflowError("one"))
+        await handler.report_exception(_WorkflowError("two"))
+        assert recorded == ["_WorkflowError:one"]
 
         await handler.report_exception(_AuditError("a1"))
         await handler.report_exception(_AuditError("a2"))
-        assert recorded == ["_BillingError:one", "_AuditError:a1"]
+        assert recorded == ["_WorkflowError:one", "_AuditError:a1"]
 
         fake.advance(59)
-        await handler.report_exception(_BillingError("still-blocked"))
-        assert recorded == ["_BillingError:one", "_AuditError:a1"]
+        await handler.report_exception(_WorkflowError("still-blocked"))
+        assert recorded == ["_WorkflowError:one", "_AuditError:a1"]
 
         fake.advance(1)
-        await handler.report_exception(_BillingError("after-60s"))
+        await handler.report_exception(_WorkflowError("after-60s"))
         assert recorded == [
-            "_BillingError:one",
+            "_WorkflowError:one",
             "_AuditError:a1",
-            "_BillingError:after-60s",
+            "_WorkflowError:after-60s",
         ]
 
-        await handler.report_exception(_BillingError("keyed:alpha"))
-        await handler.report_exception(_BillingError("keyed:alpha"))
-        await handler.report_exception(_BillingError("keyed:beta"))
+        await handler.report_exception(_WorkflowError("keyed:alpha"))
+        await handler.report_exception(_WorkflowError("keyed:alpha"))
+        await handler.report_exception(_WorkflowError("keyed:beta"))
         assert recorded[-2:] == [
-            "_BillingError:keyed:alpha",
-            "_BillingError:keyed:beta",
+            "_WorkflowError:keyed:alpha",
+            "_WorkflowError:keyed:beta",
         ]
 
         for idx in range(5):
@@ -718,57 +731,57 @@ async def test_throttle_buckets_unlimited_exact_boundary_none_and_async() -> Non
         assert "_DomainNotice:u4" in recorded
         assert "RuntimeError:none4" in recorded
 
-        handler.report_sync(_BillingError("keyed:sync-async"))
+        handler.report_sync(_WorkflowError("keyed:sync-async"))
         await handler.aclose()
-        assert "_BillingError:keyed:sync-async" in recorded
+        assert "_WorkflowError:keyed:sync-async" in recorded
 
 
 async def test_reporting_and_rendering_callback_order_and_precedence() -> None:
     rep_handler = ExceptionHandler()
     trace: list[str] = []
 
-    def r1(_exc: _BillingError) -> None:
+    def r1(_exc: _WorkflowError) -> None:
         trace.append("r1")
 
-    def r2(_exc: _BillingError) -> None:
+    def r2(_exc: _WorkflowError) -> None:
         trace.append("r2")
 
-    def r3(_exc: _BillingError) -> None:
+    def r3(_exc: _WorkflowError) -> None:
         trace.append("r3")
 
     rep_handler.report(r1)
     r2_handle = rep_handler.report(r2)
     rep_handler.report(r3)
 
-    await rep_handler.report_exception(_BillingError("all"))
+    await rep_handler.report_exception(_WorkflowError("all"))
     assert trace == ["r1", "r2", "r3"]
 
     trace.clear()
     r2_handle.stop()
-    await rep_handler.report_exception(_BillingError("halted"))
+    await rep_handler.report_exception(_WorkflowError("halted"))
     assert trace == ["r1", "r2"]
 
     app = Application(auto_discover_providers=False)
     render_trace: list[str] = []
 
-    def render_base_skip(exc: _BillingError, _req: Request) -> Response | None:
+    def render_base_skip(exc: _WorkflowError, _req: Request) -> Response | None:
         render_trace.append("base_skip")
         return None
 
-    def render_base_final(exc: _BillingError, _req: Request) -> Response:
+    def render_base_final(exc: _WorkflowError, _req: Request) -> Response:
         render_trace.append("base_final")
         return json_response({"winner": "base_final"}, status_code=400)
 
-    def render_sub_skip(exc: _SubBillingError, _req: Request) -> bool:
+    def render_sub_skip(exc: _SubWorkflowError, _req: Request) -> bool:
         render_trace.append("sub_skip")
         return False
 
-    def render_sub_win(exc: _SubBillingError, _req: Request) -> Response:
+    def render_sub_win(exc: _SubWorkflowError, _req: Request) -> Response:
         render_trace.append("sub_win")
         return json_response({"winner": "sub_win"}, status_code=402)
 
-    @app.exception_handler(_SubBillingError)
-    def fallback_decorator(req: Request, exc: _SubBillingError) -> Response:
+    @app.exception_handler(_SubWorkflowError)
+    def fallback_decorator(req: Request, exc: _SubWorkflowError) -> Response:
         render_trace.append("decorator")
         return json_response({"winner": "decorator"}, status_code=409)
 
@@ -782,7 +795,7 @@ async def test_reporting_and_rendering_callback_order_and_precedence() -> None:
     )
 
     resp = await app.exception_handler.handle(
-        _SubBillingError("sub"), request=_make_request("/orders")
+        _SubWorkflowError("sub"), request=_make_request("/orders")
     )
     assert resp.status_code == 402
     assert render_trace == ["sub_skip", "sub_win"]
@@ -791,17 +804,17 @@ async def test_reporting_and_rendering_callback_order_and_precedence() -> None:
     app_fallthrough = Application(auto_discover_providers=False)
     ft_trace: list[str] = []
 
-    def ft_sub(exc: _SubBillingError, _req: Request) -> Response | None:
+    def ft_sub(exc: _SubWorkflowError, _req: Request) -> Response | None:
         ft_trace.append("ft_sub")
         return None
 
-    def ft_base(exc: _BillingError, _req: Request) -> Response:
+    def ft_base(exc: _WorkflowError, _req: Request) -> Response:
         ft_trace.append("ft_base")
         return json_response({"winner": "ft_base"}, status_code=400)
 
     app_fallthrough.with_exceptions(lambda h: h.render(ft_base).render(ft_sub))
     ft_resp = await app_fallthrough.exception_handler.handle(
-        _SubBillingError("sub"), request=_make_request("/orders")
+        _SubWorkflowError("sub"), request=_make_request("/orders")
     )
     assert ft_resp.status_code == 400
     assert ft_trace == ["ft_sub", "ft_base"]
@@ -834,7 +847,7 @@ async def test_failure_resilience_in_callbacks_di_and_logging(
     def healthy_report(exc: Exception) -> None:
         seen_reports.append(str(exc))
 
-    def render_billing(_exc: _BillingError, _req: Request) -> Response:
+    def render_workflow(_exc: _WorkflowError, _req: Request) -> Response:
         return json_response({"status": "handled"}, status_code=402)
 
     handler = ExceptionHandler(container=Container())
@@ -843,10 +856,10 @@ async def test_failure_resilience_in_callbacks_di_and_logging(
     handler.report(broken_async_report)
     handler.report(broken_di_report)
     handler.report(healthy_report)
-    handler.render(render_billing)
+    handler.render(render_workflow)
 
     caplog.clear()
-    res = await handler.handle(_BillingError("resilient"), request=_make_request("/pay"))
+    res = await handler.handle(_WorkflowError("resilient"), request=_make_request("/jobs"))
     assert res.status_code == 402
     assert seen_reports == ["resilient"]
     exc_logs = [r.exc_text for r in caplog.records if r.exc_text]
@@ -865,7 +878,7 @@ async def test_failure_resilience_in_callbacks_di_and_logging(
     async_throttle_handler.report(record_async_throttle_survived).stop()
 
     caplog.clear()
-    await async_throttle_handler.report_exception(_BillingError("async-throttle-survived"))
+    await async_throttle_handler.report_exception(_WorkflowError("async-throttle-survived"))
     assert async_throttle_seen == ["async-throttle-survived"]
     assert any(
         "async throttle crash" in r.exc_text
@@ -875,13 +888,13 @@ async def test_failure_resilience_in_callbacks_di_and_logging(
 
     bad_render_handler = ExceptionHandler(container=Container())
 
-    async def broken_async_render(_exc: _BillingError, _req: Request) -> Response:
+    async def broken_async_render(_exc: _WorkflowError, _req: Request) -> Response:
         await asyncio.sleep(0)
         raise ValueError("async render crash")
 
     bad_render_handler.render(broken_async_render)
     res_async_render_fail = await bad_render_handler.handle(
-        _BillingError("render-fail"), request=_make_request("/pay")
+        _WorkflowError("render-fail"), request=_make_request("/jobs")
     )
     assert res_async_render_fail.status_code == 500
     assert json.loads(res_async_render_fail.content) == {"detail": "Internal Server Error"}
@@ -889,14 +902,14 @@ async def test_failure_resilience_in_callbacks_di_and_logging(
     bad_di_render_handler = ExceptionHandler(container=Container())
 
     async def broken_di_render(
-        _exc: _BillingError, _req: Request, _missing: _UnregisteredService
+        _exc: _WorkflowError, _req: Request, _missing: _UnregisteredService
     ) -> Response:
         await asyncio.sleep(0)
         return json_response({"ok": True})
 
     bad_di_render_handler.render(broken_di_render)
     res_di_fail = await bad_di_render_handler.handle(
-        _BillingError("di-fail"), request=_make_request("/pay")
+        _WorkflowError("di-fail"), request=_make_request("/jobs")
     )
     assert res_di_fail.status_code == 500
     assert json.loads(res_di_fail.content) == {"detail": "Internal Server Error"}
@@ -908,7 +921,7 @@ async def test_failure_resilience_in_callbacks_di_and_logging(
 
     broken_respond_handler.respond(broken_respond)
     res_resp_fail = await broken_respond_handler.handle(
-        _BillingError("resp-fail"), request=_make_request("/pay")
+        _WorkflowError("resp-fail"), request=_make_request("/jobs")
     )
     assert res_resp_fail.status_code == 500
     assert json.loads(res_resp_fail.content) == {"detail": "Internal Server Error"}
@@ -918,7 +931,7 @@ async def test_failure_resilience_in_callbacks_di_and_logging(
 
     monkeypatch.setattr(exceptions_mod.logger, "log", broken_logger_log)
     res_log_fail = await handler.handle(
-        _BillingError("log-fail"), request=_make_request("/pay")
+        _WorkflowError("log-fail"), request=_make_request("/jobs")
     )
     assert res_log_fail.status_code == 402
     assert json.loads(res_log_fail.content) == {"status": "handled"}
@@ -937,7 +950,7 @@ async def test_api_key_guard_user_context_uses_user_id_not_key_row_id(
         Context.set("__swiftpy_auth_guard__", "api_key")
         Context.set("__swiftpy_current_user__", {"id": 999, "user_id": 42})
         await handler.report_exception(
-            _BillingError("api-key-user"), request=_make_request("/keys")
+            _WorkflowError("api-key-user"), request=_make_request("/keys")
         )
     finally:
         Context.clear()
@@ -952,7 +965,7 @@ async def test_api_key_guard_user_context_uses_user_id_not_key_row_id(
         Context.set("__swiftpy_auth_guard__", "jwt")
         Context.set("__swiftpy_current_user__", {"id": 77, "user_id": 42})
         await handler.report_exception(
-            _BillingError("jwt-user"), request=_make_request("/jwt")
+            _WorkflowError("jwt-user"), request=_make_request("/jwt")
         )
     finally:
         Context.clear()
@@ -968,7 +981,7 @@ async def test_render_and_respond_unified_di_binding_in_any_order() -> None:
     handler = ExceptionHandler(debug=False, container=container)
 
     async def render_exc_then_di(
-        exc: _BillingError, svc: _TelemetryService
+        exc: _WorkflowError, svc: _TelemetryService
     ) -> Response:
         await svc.record("render_exc_then_di", str(exc))
         return json_response({"rendered": str(exc)}, status_code=402)
@@ -991,12 +1004,12 @@ async def test_render_and_respond_unified_di_binding_in_any_order() -> None:
     handler.respond(respond_with_request_only)
     handler.respond(respond_with_di)
 
-    res_billing = await handler.handle(
-        _BillingError("card-failed"), request=_make_request("/checkout")
+    res_workflow = await handler.handle(
+        _WorkflowError("step-failed"), request=_make_request("/dispatch")
     )
-    assert res_billing.status_code == 402
-    assert res_billing.headers["X-Seen-Path"] == "/checkout"
-    assert ("render_exc_then_di", "card-failed") in telemetry.events
+    assert res_workflow.status_code == 402
+    assert res_workflow.headers["X-Seen-Path"] == "/dispatch"
+    assert ("render_exc_then_di", "step-failed") in telemetry.events
     assert ("respond_di", 402) in telemetry.events
 
     res_audit = await handler.handle(
@@ -1017,10 +1030,10 @@ async def test_manual_report_and_areport_forward_active_request(
 
     observed_paths: list[tuple[str, str]] = []
 
-    def on_billing(exc: _BillingError, req: Request) -> None:
+    def on_workflow(exc: _WorkflowError, req: Request) -> None:
         observed_paths.append((str(exc), req.path))
 
-    handler.report(on_billing)
+    handler.report(on_workflow)
     caplog.set_level(logging.INFO, logger="swiftpy.core.exceptions")
 
     req = _make_request("/orders/99")
@@ -1028,8 +1041,8 @@ async def test_manual_report_and_areport_forward_active_request(
     try:
         Context.set("request", req)
         with bind_container(container):
-            report(_BillingError("sync-with-req"))
-            await areport(_BillingError("async-with-req"))
+            report(_WorkflowError("sync-with-req"))
+            await areport(_WorkflowError("async-with-req"))
             await areport(BadRequestError("bad-order"))
         await handler.aclose()
     finally:
@@ -1052,7 +1065,7 @@ async def test_type_checking_sibling_union_and_closure_annotations_resolve() -> 
         pass
 
     def on_union(
-        exc: _BillingError | _AuditError,
+        exc: _WorkflowError | _AuditError,
         _ghost: _OnlyAtTypeCheckTime | None = None,
     ) -> bool:
         union_seen.append(str(exc))
@@ -1065,7 +1078,7 @@ async def test_type_checking_sibling_union_and_closure_annotations_resolve() -> 
     handler.report(on_union)
     handler.report(on_local)
 
-    await handler.report_exception(_BillingError("u1"))
+    await handler.report_exception(_WorkflowError("u1"))
     await handler.report_exception(_AuditError("u2"))
     await handler.report_exception(ValueError("unrelated"))
     await handler.report_exception(_LocalFailure("loc1"))
@@ -1076,12 +1089,12 @@ async def test_type_checking_sibling_union_and_closure_annotations_resolve() -> 
 
 def test_dont_report_prunes_prior_stop_ignoring_subclasses() -> None:
     handler = ExceptionHandler(debug=False)
-    handler.stop_ignoring(_SubBillingError)
-    assert handler.should_report(_SubBillingError("first")) is True
+    handler.stop_ignoring(_SubWorkflowError)
+    assert handler.should_report(_SubWorkflowError("first")) is True
 
-    handler.dont_report(_BillingError)
-    assert handler.should_report(_BillingError("parent")) is False
-    assert handler.should_report(_SubBillingError("child")) is False
+    handler.dont_report(_WorkflowError)
+    assert handler.should_report(_WorkflowError("parent")) is False
+    assert handler.should_report(_SubWorkflowError("child")) is False
 
 
 async def test_html_error_page_precedence_and_content_type_preservation(
@@ -1155,15 +1168,15 @@ def test_sync_throttle_exception_fails_open_like_async() -> None:
         second_calls.append(str(exc))
         return Lottery.odds(0, 1)
 
-    def record_billing(exc: _BillingError) -> bool:
+    def record_workflow(exc: _WorkflowError) -> bool:
         seen.append(str(exc))
         return False
 
     handler.throttle(broken_throttle)
     handler.throttle(deny_throttle)
-    handler.report(_BillingError, record_billing)
+    handler.report(_WorkflowError, record_workflow)
 
-    handler.report_sync(_BillingError("fail-open"))
+    handler.report_sync(_WorkflowError("fail-open"))
     assert seen == ["fail-open"]
     assert second_calls == []
 
@@ -1181,12 +1194,12 @@ async def test_render_dict_and_respond_view_preserve_error_status_codes(
     def render_not_found(exc: NotFoundError) -> dict[str, str]:
         return {"missing": exc.message}
 
-    def render_billing(exc: _BillingError) -> dict[str, str]:
+    def render_workflow(exc: _WorkflowError) -> dict[str, str]:
         return {"err": str(exc)}
 
     handler = ExceptionHandler(debug=False)
     handler.render(NotFoundError, render_not_found)
-    handler.render(_BillingError, render_billing)
+    handler.render(_WorkflowError, render_workflow)
 
     res_404 = await handler.handle(
         NotFoundError("no-item"), request=_make_request("/items/1")
@@ -1195,10 +1208,10 @@ async def test_render_dict_and_respond_view_preserve_error_status_codes(
     assert json.loads(res_404.content) == {"missing": "no-item"}
 
     res_500 = await handler.handle(
-        _BillingError("payment-down"), request=_make_request("/pay")
+        _WorkflowError("worker-down"), request=_make_request("/jobs")
     )
     assert res_500.status_code == 500
-    assert json.loads(res_500.content) == {"err": "payment-down"}
+    assert json.loads(res_500.content) == {"err": "worker-down"}
 
     def respond_default_view(resp: Response, _exc: Exception) -> View:
         return view("custom_err", {"code": resp.status_code}, engine=engine)
@@ -1233,7 +1246,7 @@ async def test_report_from_worker_thread_and_background_task_cap(
     app = Application(debug=False)
     recorded: list[str] = []
 
-    async def async_record(exc: _BillingError) -> bool:
+    async def async_record(exc: _WorkflowError) -> bool:
         await asyncio.sleep(0)
         recorded.append(str(exc))
         return False
@@ -1242,7 +1255,7 @@ async def test_report_from_worker_thread_and_background_task_cap(
     await app.startup()
     try:
         with bind_container(app.container):
-            await asyncio.to_thread(report, _BillingError("from-worker-thread"))
+            await asyncio.to_thread(report, _WorkflowError("from-worker-thread"))
     finally:
         await app.shutdown()
 
@@ -1251,7 +1264,7 @@ async def test_report_from_worker_thread_and_background_task_cap(
     gate = asyncio.Event()
     bounded_handler = ExceptionHandler(debug=False)
 
-    async def slow_reporter(_exc: _BillingError) -> bool:
+    async def slow_reporter(_exc: _WorkflowError) -> bool:
         await gate.wait()
         return False
 
@@ -1260,7 +1273,7 @@ async def test_report_from_worker_thread_and_background_task_cap(
 
     total = exceptions_mod._MAX_BACKGROUND_REPORT_TASKS + 5
     for idx in range(total):
-        bounded_handler.report_sync(_BillingError(f"bg-{idx}"))
+        bounded_handler.report_sync(_WorkflowError(f"bg-{idx}"))
 
     assert (
         len(bounded_handler._background_tasks)

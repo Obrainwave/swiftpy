@@ -1416,12 +1416,7 @@ class ExceptionHandler:
             if request is not None:
                 base_msg = "Unhandled exception during request processing"
             else:
-                detail = str(exc).strip()
-                base_msg = (
-                    f"{type(exc).__name__}: {detail}"
-                    if detail
-                    else type(exc).__name__
-                )
+                base_msg = "Unhandled exception reported"
             exc_info_val = (type(exc), exc, exc.__traceback__)
 
         if raw_context:
