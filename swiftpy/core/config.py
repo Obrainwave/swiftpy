@@ -401,7 +401,7 @@ class Config:
         key: str = "",
     ) -> Any:
         """
-        Coerce raw string environment variable based on the declared type of `existing` (Decision D-8).
+        Coerce raw string environment variable based on the declared type of `existing`.
         When no typed default exists, strings are preserved without blind numeric/boolean coercion.
         """
         if (existing is not _MISSING and isinstance(existing, bool)) or key in (

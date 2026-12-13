@@ -6,11 +6,17 @@ from collections.abc import Set as AbstractSet
 from typing import Any, overload
 
 from swiftpy.cache.cache import Cache
-from swiftpy.cache.rate_limiter import RateLimiterManager
+from swiftpy.cache.rate_limiter import Limit, RateLimiterManager, Unlimited
 from swiftpy.core.config import Config, env, env_bool
 from swiftpy.core.container import Container, get_container
 from swiftpy.core.container_exceptions import BindingNotFoundError, ResolutionError
 from swiftpy.core.context import Context
+from swiftpy.core.exceptions import (
+    ReportableHandler,
+    ShouldntReport,
+    areport,
+    report,
+)
 from swiftpy.database.orm.model import Model
 from swiftpy.events.dispatcher import EventDispatcher
 from swiftpy.filesystem.manager import FilesystemManager
@@ -56,6 +62,7 @@ from swiftpy.support.hashing import (
     verify_password_async,
 )
 from swiftpy.support.html import HtmlString, e
+from swiftpy.support.lottery import Lottery, LotteryFake
 from swiftpy.support.number import Number
 from swiftpy.support.sleep import Sleep, SleepFake
 from swiftpy.support.stringable import Stringable
@@ -472,7 +479,12 @@ __all__ = [
     "DeferredCallback",
     "DumpAndDie",
     "HtmlString",
+    "Limit",
+    "Lottery",
+    "LotteryFake",
     "Number",
+    "ReportableHandler",
+    "ShouldntReport",
     "Sleep",
     "SleepFake",
     "Str",
@@ -480,6 +492,7 @@ __all__ = [
     "Timebox",
     "TranslationError",
     "Translator",
+    "Unlimited",
     "Uri",
     "UrlGenerationError",
     "View",
@@ -494,6 +507,7 @@ __all__ = [
     "action",
     "app",
     "app_path",
+    "areport",
     "asset",
     "atap",
     "atrans",
@@ -534,6 +548,7 @@ __all__ = [
     "rate_limiter",
     "re_replace_array",
     "redirect",
+    "report",
     "request",
     "resolve",
     "resource_path",

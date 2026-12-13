@@ -203,7 +203,7 @@ class WebSocketManager:
         else:
             recipients = candidates
 
-        # 1. Single serialization for JSON and text payloads (P9-W3, WS-2)
+        # 1. Single serialization for JSON and text payloads
         prepared_text: str | None = None
         prepared_bytes: bytes | None = None
         distributed_message: Any = message
@@ -249,7 +249,7 @@ class WebSocketManager:
                 for conn in failed_conns:
                     await self.disconnect(conn)
 
-        # 2. Cross-worker distributed fan-out via RedisEventBus (P9-W3, P6-Q6, WS-2)
+        # 2. Cross-worker distributed fan-out via RedisEventBus
         if distribute:
             try:
                 container = get_container()

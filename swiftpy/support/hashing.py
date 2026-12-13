@@ -1,7 +1,7 @@
 """
 Password hashing utilities and support facade for SwiftPY.
 
-Provides Laravel-inspired ``Hash`` class methods alongside convenience helpers
+Provides ``Hash`` class methods alongside convenience helpers
 using bcrypt with safe UTF-8 handling, SHA-256 pre-hashing above bcrypt's
 72-byte ceiling, and asyncio thread offloading for non-blocking ASGI handlers.
 """

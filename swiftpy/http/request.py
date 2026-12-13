@@ -33,6 +33,7 @@ from swiftpy.http.exceptions import (
     PayloadTooLargeError,
 )
 from swiftpy.images.image import Image
+from swiftpy.support._str_ops import _wildcard_match
 from swiftpy.validation.validator import ValidatedData
 from swiftpy.validation.validator import validate as _validate_input
 
@@ -55,6 +56,69 @@ def _has_concrete_schema_marker(value: object) -> bool:
 DEFAULT_MAX_BODY_SIZE: int = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_MAX_CONTENT_LENGTH: int = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_MAX_JSON_DEPTH: int = 32
+_MAX_ACCEPT_HEADER_LENGTH: int = 4096
+_MAX_PATH_PATTERN_LENGTH: int = 4096
+
+
+def _parse_accept_header(raw_accept: str) -> list[tuple[str, float, int, int]]:
+    """Parse an HTTP Accept header into entries sorted by RFC 9110 preference."""
+    if not raw_accept or not raw_accept.strip():
+        return []
+    clipped = raw_accept[:_MAX_ACCEPT_HEADER_LENGTH]
+    entries: list[tuple[str, float, int, int]] = []
+    for idx, item in enumerate(clipped.split(",")):
+        parts = item.strip().split(";")
+        media_range = parts[0].strip().lower()
+        if not media_range or "/" not in media_range or any(ch.isspace() for ch in media_range):
+            continue
+        type_part, subtype_part = media_range.split("/", 1)
+        if not type_part or not subtype_part:
+            continue
+
+        q_val = 1.0
+        extra_params = 0
+        malformed_q = False
+        for param in parts[1:]:
+            stripped_param = param.strip()
+            if not stripped_param or "=" not in stripped_param:
+                continue
+            p_key, _, p_val = stripped_param.partition("=")
+            if p_key.strip().lower() == "q":
+                try:
+                    parsed_q = float(p_val.strip())
+                except ValueError:
+                    malformed_q = True
+                    break
+                if not math.isfinite(parsed_q) or parsed_q < 0.0 or parsed_q > 1.0:
+                    malformed_q = True
+                    break
+                q_val = parsed_q
+            else:
+                extra_params += 1
+        if malformed_q or q_val <= 0.0:
+            continue
+
+        if media_range == "*/*":
+            specificity = 0
+        elif subtype_part == "*":
+            specificity = 1
+        elif extra_params > 0:
+            specificity = 3
+        else:
+            specificity = 2
+
+        entries.append((media_range, q_val, specificity, idx))
+
+    entries.sort(key=lambda entry: (-entry[1], -entry[2], entry[3]))
+    return entries
+
+
+def _is_json_media_type(media_type: str) -> bool:
+    return media_type == "application/json" or media_type.endswith(("/json", "+json"))
+
+
+def _is_html_media_type(media_type: str) -> bool:
+    return media_type in {"text/html", "application/xhtml+xml"}
 
 
 def _validate_json_depth(
@@ -279,6 +343,7 @@ class Request:
         self._client_ip: str | None = None
 
         self._headers: RequestHeaders | None = None
+        self._cached_accept_entries: list[tuple[str, float, int, int]] | None = None
         self._cookies: dict[str, str] | None = None
         self._query_params: dict[str, str] | None = None
         self._query_param_list: dict[str, list[str]] | None = None
@@ -804,6 +869,66 @@ class Request:
         if param is None:
             return dict(self.path_params)
         return self.path_params.get(param, default)
+
+    def is_(self, *patterns: str) -> bool:
+        """Return ``True`` if the request path matches any of the wildcard ``patterns``."""
+        normalized_path = self.path.lstrip("/")
+        for pattern in patterns:
+            if not isinstance(pattern, str):
+                raise TypeError(
+                    f"Request.is_() patterns must be strings, got {type(pattern).__name__}."
+                )
+            if len(pattern) > _MAX_PATH_PATTERN_LENGTH:
+                raise ValueError(
+                    f"Request.is_() pattern exceeds maximum length of {_MAX_PATH_PATTERN_LENGTH}."
+                )
+            if not pattern:
+                continue
+            normalized_pattern = pattern.lstrip("/")
+            if _wildcard_match(normalized_pattern, normalized_path):
+                return True
+        return False
+
+    def is_json(self) -> bool:
+        """Return ``True`` if the request ``Content-Type`` denotes a JSON payload."""
+        media_type = self.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        return _is_json_media_type(media_type)
+
+    def ajax(self) -> bool:
+        """Return ``True`` if the request was sent with ``X-Requested-With: XMLHttpRequest``."""
+        return self.headers.get("x-requested-with", "").strip().lower() == "xmlhttprequest"
+
+    def _accept_entries(self) -> list[tuple[str, float, int, int]]:
+        if self._cached_accept_entries is None:
+            raw_accept = ", ".join(self.headers.getlist("accept"))
+            self._cached_accept_entries = _parse_accept_header(raw_accept)
+        return self._cached_accept_entries
+
+    def wants_json(self) -> bool:
+        """Return ``True`` if the client's highest-priority ``Accept`` media range is JSON."""
+        entries = self._accept_entries()
+        if not entries:
+            return False
+        return _is_json_media_type(entries[0][0])
+
+    def accepts_any_content_type(self) -> bool:
+        """Return ``True`` if ``Accept`` is missing or accepts ``*/*``."""
+        raw_values = self.headers.getlist("accept")
+        if not raw_values or all(not v.strip() for v in raw_values):
+            return True
+        entries = self._accept_entries()
+        return bool(entries) and entries[0][0] == "*/*"
+
+    def expects_json(self) -> bool:
+        """Return ``True`` if the request probably expects a JSON response."""
+        return (self.ajax() and self.accepts_any_content_type()) or self.wants_json()
+
+    def prefers_html(self) -> bool:
+        """Return ``True`` if the client's highest-priority ``Accept`` media range is HTML."""
+        entries = self._accept_entries()
+        if not entries:
+            return False
+        return _is_html_media_type(entries[0][0])
 
     @overload
     async def validate(

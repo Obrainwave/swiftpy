@@ -1128,8 +1128,160 @@ class RateLimiter:
         await cls._manager().close()
 
 
+def _validate_limit_key(key: object) -> str:
+    if isinstance(key, str):
+        return key
+    if isinstance(key, int) and not isinstance(key, bool):
+        return str(key)
+    raise TypeError(
+        f"Limit key must be a str or int, got {type(key).__name__}"
+    )
+
+
+def _validate_limit_multiplier(value: object, *, unit: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(
+            f"{unit} must be int or float, got {type(value).__name__}"
+        )
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0.0:
+        raise ValueError(
+            f"{unit} must be a finite positive number, got {value!r}"
+        )
+    return numeric
+
+
+class Limit:
+    """
+    Declarative rate-limit configuration descriptor for exception throttling and
+    cache-backed rate limiting.
+    """
+
+    __slots__ = ("_decay_seconds", "_key", "_max_attempts")
+
+    def __init__(
+        self,
+        key: str = "",
+        max_attempts: int = 60,
+        decay_seconds: float = 60,
+    ) -> None:
+        self._key: str = _validate_limit_key(key)
+        self._max_attempts: int = _validate_max_attempts(max_attempts)
+        self._decay_seconds: float = _validate_decay_seconds(decay_seconds)
+
+    @property
+    def key(self) -> str:
+        """Configured rate-limit bucket key (empty string means use default key)."""
+        return self._key
+
+    @property
+    def max_attempts(self) -> int:
+        """Maximum allowed attempts within the configured decay window."""
+        return self._max_attempts
+
+    @property
+    def decay_seconds(self) -> float:
+        """Window decay duration in seconds."""
+        return self._decay_seconds
+
+    @property
+    def is_unlimited(self) -> bool:
+        """Return ``True`` if this descriptor represents an unlimited quota."""
+        return False
+
+    def by(self, key: str | int) -> Self:
+        """Set a custom partition key for this rate limit and return ``self``."""
+        self._key = _validate_limit_key(key)
+        return self
+
+    @classmethod
+    def per_second(cls, max_attempts: int, decay_seconds: float = 1) -> Limit:
+        """Create a limit allowing ``max_attempts`` every ``decay_seconds`` second(s)."""
+        return Limit(max_attempts=max_attempts, decay_seconds=decay_seconds)
+
+    @classmethod
+    def per_minute(cls, max_attempts: int, decay_minutes: float = 1) -> Limit:
+        """Create a limit allowing ``max_attempts`` every ``decay_minutes`` minute(s)."""
+        minutes = _validate_limit_multiplier(decay_minutes, unit="decay_minutes")
+        return Limit(max_attempts=max_attempts, decay_seconds=minutes * 60.0)
+
+    @classmethod
+    def per_minutes(cls, decay_minutes: float, max_attempts: int) -> Limit:
+        """Create a limit allowing ``max_attempts`` every ``decay_minutes`` minutes."""
+        minutes = _validate_limit_multiplier(decay_minutes, unit="decay_minutes")
+        return Limit(max_attempts=max_attempts, decay_seconds=minutes * 60.0)
+
+    @classmethod
+    def per_hour(cls, max_attempts: int, decay_hours: float = 1) -> Limit:
+        """Create a limit allowing ``max_attempts`` every ``decay_hours`` hour(s)."""
+        hours = _validate_limit_multiplier(decay_hours, unit="decay_hours")
+        return Limit(max_attempts=max_attempts, decay_seconds=hours * 3600.0)
+
+    @classmethod
+    def per_hours(cls, decay_hours: float, max_attempts: int) -> Limit:
+        """Create a limit allowing ``max_attempts`` every ``decay_hours`` hours."""
+        hours = _validate_limit_multiplier(decay_hours, unit="decay_hours")
+        return Limit(max_attempts=max_attempts, decay_seconds=hours * 3600.0)
+
+    @classmethod
+    def per_day(cls, max_attempts: int, decay_days: float = 1) -> Limit:
+        """Create a limit allowing ``max_attempts`` every ``decay_days`` day(s)."""
+        days = _validate_limit_multiplier(decay_days, unit="decay_days")
+        return Limit(max_attempts=max_attempts, decay_seconds=days * 86400.0)
+
+    @classmethod
+    def per_days(cls, decay_days: float, max_attempts: int) -> Limit:
+        """Create a limit allowing ``max_attempts`` every ``decay_days`` days."""
+        days = _validate_limit_multiplier(decay_days, unit="decay_days")
+        return Limit(max_attempts=max_attempts, decay_seconds=days * 86400.0)
+
+    @classmethod
+    def none(cls) -> Unlimited:
+        """Create an unlimited rate-limit descriptor (no throttling)."""
+        return Unlimited()
+
+    def __eq__(self, other: object) -> bool:
+        if type(self) is not type(other):
+            return False
+        assert isinstance(other, Limit)
+        return (
+            self._key == other._key
+            and self._max_attempts == other._max_attempts
+            and self._decay_seconds == other._decay_seconds
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"Limit(key={self._key!r}, max_attempts={self._max_attempts!r}, "
+            f"decay_seconds={self._decay_seconds!r})"
+        )
+
+
+class Unlimited(Limit):
+    """Rate-limit descriptor representing no limit."""
+
+    __slots__ = ()
+
+    def __init__(self, key: str = "") -> None:
+        super().__init__(
+            key=key,
+            max_attempts=_MAX_SAFE_COUNTER,
+            decay_seconds=60.0,
+        )
+
+    @property
+    def is_unlimited(self) -> bool:
+        """Return ``True`` for unlimited descriptors."""
+        return True
+
+    def __repr__(self) -> str:
+        return f"Unlimited(key={self._key!r})"
+
+
 __all__ = [
+    "Limit",
     "RateLimiter",
     "RateLimiterFake",
     "RateLimiterManager",
+    "Unlimited",
 ]
