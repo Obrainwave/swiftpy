@@ -2357,6 +2357,7 @@ class Model:
         if guarded is None and fillable is None:
             raise MassAssignmentError(
                 f"Model '{self.__class__.__name__}' has no __fillable__ or __guarded__ declared; "
+                "mass assignment is denied by default. "
                 "Declare __fillable__ or set __guarded__ = []."
             )
 
