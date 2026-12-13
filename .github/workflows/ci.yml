@@ -476,6 +476,7 @@ jobs:
 
           from swiftpy import (
               AboutCommand,
+              Application,
               Arr,
               Auth,
               AuthProxy,
