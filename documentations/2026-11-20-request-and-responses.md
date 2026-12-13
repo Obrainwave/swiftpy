@@ -26,7 +26,7 @@ from swiftpy.http.response import (
 
 ## Working with `Request`
 
-### 1. Metadata, Headers & Query Parameters
+### 1. Metadata, Headers, Path Matching & Content Negotiation
 
 Synchronous request metadata is available immediately without `await`:
 
@@ -41,6 +41,15 @@ Synchronous request metadata is available immediately without `await`:
 | `request.query_params` | `dict[str, str]` | First value for each URL query key (UTF-8 decoded) |
 | `request.query_param_list` | `dict[str, list[str]]` | All values for repeated query keys (`?tag=a&tag=b`) |
 | `request.ip()` / `Request.ip()` | `str \| None` | Proxy-verified client IP resolved from ASGI peer + configured `http.trusted_proxies` |
+| `request.is_(*patterns)` | `bool` | Wildcard path matching (`request.is_("admin/*", "api/v*")`, leading `/` optional) |
+| `request.is_json()` | `bool` | Checks `Content-Type` (`application/json` or `*/json`, `*+json`) |
+| `request.ajax()` | `bool` | Checks `X-Requested-With: XMLHttpRequest` |
+| `request.wants_json()` | `bool` | RFC 9110 `Accept` priority ranking resolves JSON highest (`application/json`, `*+json`) |
+| `request.accepts_any_content_type()` | `bool` | Missing `Accept` header or top preference `*/*` |
+| `request.expects_json()` | `bool` | `(request.ajax() and request.accepts_any_content_type()) or request.wants_json()` |
+| `request.prefers_html()` | `bool` | RFC 9110 `Accept` priority ranking resolves HTML highest (`text/html`, `application/xhtml+xml`) |
+
+`ExceptionHandler` uses `request.is_()`, `request.expects_json()`, and `request.prefers_html()` automatically when deciding between JSON payloads and HTML error pages.
 
 #### Proxy-Aware Client IP Resolution (`request.ip()` / `Request.ip()`)
 
@@ -216,4 +225,4 @@ Route handlers may also return a `View` directly (`return view("auth.login", {"t
 
 ## Next Step
 
-Continue to [Error Handling & Exceptions](2026-11-20-error-handling.md) to learn `abort()`, declarative `HttpException` subclasses, custom handlers, single vs. multi-field validation errors, and production traceback masking.
+Continue to [Error Handling & Exceptions](2026-11-20-error-handling.md) to learn `app.with_exceptions(...)`, `abort()`, declarative `HttpException` subclasses, log throttling (`Limit` / `Lottery`), custom renderers & HTML error pages, single vs. multi-field validation errors, and production traceback masking.

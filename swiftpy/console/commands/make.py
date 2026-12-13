@@ -972,7 +972,7 @@ class MakeCommand:
 
     @staticmethod
     def handle_api_key(args: argparse.Namespace) -> None:
-        """Handle make:api-key command execution (P2-A2 requirement 5)."""
+        """Handle make:api-key command execution."""
         prefix_arg: str = getattr(args, "prefix", "sk_live_") or "sk_live_"
         pepper_arg: str | None = getattr(args, "pepper", None)
 

@@ -22,7 +22,7 @@ class TransactionClosedError(RuntimeError):
 
 class TransactionConnection:
     """
-    Safe handle wrapping an active transaction's asyncpg.Connection (P3-D4).
+    Safe handle wrapping an active transaction's asyncpg.Connection.
 
     Enforces:
       1. Explicit closed state: once the transaction block exits, the handle is closed

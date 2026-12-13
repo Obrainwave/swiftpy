@@ -159,7 +159,7 @@ class TokenBlacklist(BaseTokenBlacklist):
         """
         Revoke an issued JWT by verifying its signature and calculating the remaining TTL.
         Cryptographically verifies token signature before revoking to prevent
-        attacker-chosen TTL / unbounded memory DoS (P2-A3).
+        attacker-chosen TTL / unbounded memory DoS.
         """
         active_issuer = issuer or self._issuer
         if (
@@ -213,7 +213,7 @@ class TokenBlacklist(BaseTokenBlacklist):
     ) -> None:
         """
         Revoke all tokens issued for a given subject (user_id) at or before the current timestamp.
-        Used for logout-all, password reset, or account compromise (P2-A3).
+        Used for logout-all, password reset, or account compromise.
         """
         if subject is None or str(subject) == "":
             raise ValueError("Subject cannot be empty")

@@ -739,7 +739,10 @@ class ResourceConflictException(HttpException):
 
 
 def register_exception_handlers(app: Application) -> None:
-    \"\"\"Register custom exception renderers onto `app` when non-default JSON shapes are needed.\"\"\"
+    \"\"\"
+    Register custom exception renderers, reporters, log levels, or response hooks onto `app`.
+    You may also configure `app.with_exceptions(...)` directly inside `main.py`.
+    \"\"\"
     _ = app
 """
 
@@ -1792,7 +1795,7 @@ version = "0.1.0"
 description = "A SwiftPY web application"
 requires-python = ">=3.12"
 dependencies = [
-    "swiftpy-framework>=0.5.2",
+    "swiftpy-framework>=0.5.3",
     "uvicorn[standard]>=0.52.4",
     "asyncpg>=0.30.0",
     "redis>=8.1.0",

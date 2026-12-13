@@ -25,6 +25,7 @@ from swiftpy.support.hashing import (
     verify_password_async,
 )
 from swiftpy.support.html import HtmlString, e
+from swiftpy.support.lottery import Lottery, LotteryFake, LotteryResultFactory
 from swiftpy.support.number import Number
 from swiftpy.support.redis_config import build_redis_url, resolve_redis_params
 from swiftpy.support.sleep import Sleep, SleepFake
@@ -61,6 +62,9 @@ __all__ = [
     "DumpAndDie",
     "Hash",
     "HtmlString",
+    "Lottery",
+    "LotteryFake",
+    "LotteryResultFactory",
     "Number",
     "Sleep",
     "SleepFake",

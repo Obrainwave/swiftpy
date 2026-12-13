@@ -348,7 +348,7 @@ class ModelQueryBuilder[T: Model]:
         self._compiled_builder().dd_raw_sql()
 
     def allow_all(self) -> ModelQueryBuilder[T]:
-        """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause ."""
+        """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause."""
         self.builder.allow_all()
         return self
 

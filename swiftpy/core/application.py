@@ -32,6 +32,7 @@ from swiftpy.auth.user_context import (
 )
 from swiftpy.cache.cache import Cache
 from swiftpy.cache.rate_limiter import RateLimiterManager
+from swiftpy.core._error_pages import BUILTIN_ERRORS_DIR
 from swiftpy.core.config import Config, ConfigurationError
 from swiftpy.core.container import Container, bind_container, set_container
 from swiftpy.core.context import Context
@@ -56,7 +57,7 @@ from swiftpy.http.client_ip import (
     extract_trusted_proxies_from_config,
     parse_trusted_proxies,
 )
-from swiftpy.http.exceptions import ClientDisconnect, HttpException
+from swiftpy.http.exceptions import ClientDisconnect, HttpException, NotFoundError
 from swiftpy.http.middleware import Middleware, MiddlewarePipeline
 from swiftpy.http.request import (
     DEFAULT_MAX_BODY_SIZE,
@@ -66,7 +67,6 @@ from swiftpy.http.request import (
 from swiftpy.http.response import (
     Response,
     json_response,
-    not_found,
 )
 from swiftpy.http.router import PathParamCoercionError, Route, RouteGroup, Router
 from swiftpy.images.manager import ImageManager
@@ -322,7 +322,18 @@ class FrameworkServiceProvider(ServiceProvider):
                 ),
             )
 
+    def boot(self) -> None:
+        if self._try_app() is not None and BUILTIN_ERRORS_DIR.is_dir():
+            self.publishes(
+                {BUILTIN_ERRORS_DIR: self.app.views_path("errors")},
+                groups="swiftpy-errors",
+            )
+
     async def startup(self) -> None:
+        exc_handler = self.container.get_singleton(ExceptionHandler)
+        if isinstance(exc_handler, ExceptionHandler):
+            exc_handler._bind_event_loop(asyncio.get_running_loop())
+
         log_manager = (
             self.container.resolve(LogManager)
             if self.container.has(LogManager)
@@ -398,6 +409,14 @@ class FrameworkServiceProvider(ServiceProvider):
             except Exception:
                 logger.exception("Error closing RedisEventBus during shutdown")
 
+        # 3b. Drain any background exception reporting tasks before closing cache/logging
+        exc_handler = self.container.get_singleton(ExceptionHandler)
+        if isinstance(exc_handler, ExceptionHandler):
+            try:
+                await exc_handler.aclose()
+            except Exception:
+                logger.exception("Error draining ExceptionHandler tasks during shutdown")
+
         # 4. Close background clients (RateLimiterManager, Cache, QueueDispatcher, TokenBlacklist, FilesystemManager, MailManager)
         for service_cls in (
             RateLimiterManager,
@@ -416,7 +435,7 @@ class FrameworkServiceProvider(ServiceProvider):
                         "Error closing %s during shutdown", service_cls.__name__
                     )
 
-        # 4. Close AIHttpPool (container singleton and global fallback if any)
+        # 4b. Close AIHttpPool (container singleton and global fallback if any)
         closed_ai_pools: set[int] = set()
         ai_pool = self.container.get_singleton(AIHttpPool)
         if isinstance(ai_pool, AIHttpPool):
@@ -432,7 +451,7 @@ class FrameworkServiceProvider(ServiceProvider):
             except Exception:
                 logger.exception("Error closing global AIHttpPool during shutdown")
 
-        # 4b. Close container-scoped HttpClientManager without disrupting standalone fallback
+        # 4c. Close container-scoped HttpClientManager without disrupting standalone fallback
         http_manager = self.container.get_singleton(HttpClientManager)
         if isinstance(http_manager, HttpClientManager):
             try:
@@ -726,7 +745,7 @@ class Application:
         else:
             self.max_json_depth = DEFAULT_MAX_JSON_DEPTH
 
-        # WebSocket origin, message size, and idle timeout limits (D-14, P9-W1, P9-W2, WS-2)
+        # WebSocket origin, message size, and idle timeout limits
         if allowed_origins is not None:
             raw_allowed_origins = allowed_origins
         elif self.config.has("websockets.allowed_origins"):
@@ -787,7 +806,10 @@ class Application:
                 "Cannot enable debug mode (debug=True) when APP_ENV is 'production'."
             )
 
-        self.exception_handler = ExceptionHandler(debug=self.debug)
+        self.exception_handler = ExceptionHandler(
+            debug=self.debug,
+            container=self.container,
+        )
 
         # 3. Register core singletons and default scoped bindings into container
         self.websocket_manager = WebSocketManager()
@@ -1430,7 +1452,7 @@ class Application:
         scope: dict[str, Any] | None = None,
     ) -> bool:
         """
-        Validate incoming WebSocket Origin against allowed_origins or same-origin policy ).
+        Validate incoming WebSocket Origin against allowed_origins or same-origin policy.
         If origin is None (non-browser clients like mobile/CLI/tests without Origin), allow.
         If allowed_origins is configured:
           - If "*" in allowed_origins: allow all.
@@ -1930,6 +1952,18 @@ class Application:
         if self._booted:
             self._compile_routes()
 
+    def with_exceptions(
+        self,
+        callback: Callable[[ExceptionHandler], Any],
+    ) -> Self:
+        """Configure the application's ``ExceptionHandler`` fluently."""
+        if not callable(callback):
+            raise TypeError(
+                f"Application.with_exceptions() callback must be callable, got {type(callback).__name__}."
+            )
+        callback(self.exception_handler)
+        return self
+
     def exception_handler_for(
         self, exc_type: type[Any]
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -1959,7 +1993,7 @@ class Application:
         try:
             route, params = self.router.match(request.method, request.path)
             if route is None:
-                return not_found()
+                raise NotFoundError()
 
             request.path_params = dict(params)
 
@@ -2035,13 +2069,13 @@ class Application:
                             await connection.close(code=1000, reason="Not Found")
                             return
 
-                        # 1. Origin validation )
+                        # 1. Origin validation
                         host_header = connection.headers.get("host")
                         if not self._is_origin_allowed(connection.origin, host_header, connection.scope):
                             await connection.close(code=1008, reason="Origin not allowed")
                             return
 
-                        # 2. Bind handshake Request in Context and run middleware pipeline (P9-W1)
+                        # 2. Bind handshake Request in Context and run middleware pipeline
                         handshake_request = Request(
                             scope,
                             receive,

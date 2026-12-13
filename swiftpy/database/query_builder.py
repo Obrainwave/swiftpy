@@ -505,7 +505,7 @@ class QueryBuilder:
         return cloned
 
     def allow_all(self) -> QueryBuilder:
-        """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause ."""
+        """Explicitly permit mass UPDATE or DELETE queries without a WHERE clause."""
         self._allow_all = True
         return self
 
@@ -1561,11 +1561,11 @@ class QueryBuilder:
         return self
 
     def take(self, value: int) -> QueryBuilder:
-        """Alias for limit() matching Laravel query conventions."""
+        """Alias for limit()."""
         return self.limit(value)
 
     def skip(self, value: int) -> QueryBuilder:
-        """Alias for offset() matching Laravel query conventions."""
+        """Alias for offset()."""
         return self.offset(value)
 
     def group_by(self, *columns: str | Sequence[str]) -> QueryBuilder:

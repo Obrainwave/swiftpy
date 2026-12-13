@@ -18,8 +18,8 @@ from typing import (
 
 from swiftpy.core.config import ConfigurationError
 from swiftpy.core.container import Container
-from swiftpy.core.exceptions import MethodNotAllowedError, ValidationError
 from swiftpy.filesystem.uploads.uploaded_file import UploadedFile
+from swiftpy.http.exceptions import MethodNotAllowedError, ValidationError
 from swiftpy.http.request import Request
 from swiftpy.http.response import Response
 from swiftpy.schemas.base import BaseSchema

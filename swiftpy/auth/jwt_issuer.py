@@ -831,7 +831,7 @@ class JWTIssuer:
         if alg.upper() == "NONE":
             raise InvalidAlgorithmError("The 'none' algorithm is strictly disallowed.")
 
-        # Exact-case matching for allowed and supported algorithms (P2-A5)
+        # Exact-case matching for allowed and supported algorithms
         allowed = (
             set(allowed_algorithms)
             if allowed_algorithms is not None
@@ -904,7 +904,7 @@ class JWTIssuer:
                     f"Invalid issuer: expected '{self.issuer}', got '{token_iss}'"
                 )
 
-        # Audience check (supports str or list[str] on both token and issuer, P2-A5)
+        # Audience check (supports str or list[str] on both token and issuer)
         if self.audience is not None:
             token_aud = payload.get("aud")
             if isinstance(token_aud, str) and token_aud:

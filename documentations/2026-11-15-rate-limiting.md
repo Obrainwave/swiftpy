@@ -250,6 +250,30 @@ async def test_rate_limit_resets_after_decay() -> None:
 
 ---
 
+## Declarative Limit Descriptors (`Limit` & `Unlimited`)
+
+Use `Limit` to express declarative quota windows (used directly by `exceptions.throttle(...)` and custom rate-limiting policies):
+
+```python
+from swiftpy import Limit, Unlimited
+
+Limit.per_second(5)                  # 5 attempts per 1 second
+Limit.per_minute(60)                 # 60 attempts per 60 seconds
+Limit.per_minutes(5, 100)            # 100 attempts every 5 minutes
+Limit.per_hour(1000)                 # 1,000 attempts per hour
+Limit.per_hours(2, 500)              # 500 attempts every 2 hours
+Limit.per_day(5000)                  # 5,000 attempts per day
+Limit.per_days(7, 10000)             # 10,000 attempts every 7 days
+Limit.none()                         # Returns Unlimited() (bypasses throttling)
+
+# Partition the quota bucket by tenant, provider, or user ID:
+per_tenant = Limit.per_minute(100).by(f"tenant:{tenant_id}")
+```
+
+`Limit` exposes read-only `key`, `max_attempts`, `decay_seconds`, and `is_unlimited` properties, and validates partition keys and positive finite durations upfront.
+
+---
+
 ## Important Defaults & Production Safeguards
 
 - **Use Redis (`CACHE_LIMITER=redis`) in multi-worker production deployments:** `MemoryDriver` is process-local and applies LRU eviction (`max_items=1000`), which is ideal for tests and single-worker local dev but will not enforce shared limits across Gunicorn/Uvicorn workers. `Application.startup()` logs a warning if `APP_ENV=production` resolves the rate limiter to `"memory"`.

@@ -4,6 +4,29 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-13
+
+### Added
+- **Fluent Exception Handling Pipeline (`swiftpy/core/exceptions.py`, `swiftpy/core/application.py`, `swiftpy/http/exceptions.py`):**
+  - Added `Application.with_exceptions(callback)` configuring the container-bound `ExceptionHandler` fluently (`report()`, `ReportableHandler.stop()` / `return False`, `context()`, `dont_report_duplicates()` using `WeakSet` with bounded `OrderedDict` fallback for `__slots__` exceptions, `level()`, `dont_report()`, `dont_report_when()`, `stop_ignoring()`, `render()`, `should_render_json_when()`, `respond()`, and `throttle()`).
+  - Added `ShouldntReport` mixin alongside updated `_internal_dont_report` defaults (ignoring routine `NotFoundError`, `ModelNotFoundError`, `RecordNotFoundError`, `UnauthorizedError`, `AuthenticationError`, `ForbiddenError`, `MethodNotAllowedError`, `ValidationError`, `ValidationException`, `FileValidationError`, `TooManyRequestsError`, `DumpAndDie`, and `ClientDisconnect`, while preserving `BadRequestError` and `5xx` reporting).
+  - Added DI-enabled `exc.report()`, `exc.render()`, and `exc.context()` exception methods plus sync/async `report(exc)` / `await areport(exc)` helpers (with event-loop background task tracking drained cleanly on `Application.shutdown()`).
+  - Moved `BadRequestError`, `UnauthorizedError`, `ForbiddenError`, `NotFoundError`, `MethodNotAllowedError`, `ValidationError`, and `InternalServerError` to `swiftpy/http/exceptions.py` (breaking the `router.py -> core/exceptions.py` import cycle while preserving full re-exports from `swiftpy.core.exceptions`), updated `abort()` to raise typed subclasses, and updated `Application._dispatch_http()` to raise `NotFoundError()`.
+- **Built-In HTML Error Pages & Publishing (`swiftpy/core/_error_pages.py`, `swiftpy/views/templates/errors/`):**
+  - Added 10 built-in HTML error templates (`401`, `402`, `403`, `404`, `419`, `429`, `500`, `503`, `4xx`, `5xx`), debug-mode HTML diagnostics, custom template lookup (`views/errors/` then `resources/views/errors/`), production `>= 500` message masking, and `swiftpy vendor:publish --tag=swiftpy-errors` registration in `FrameworkServiceProvider.boot()`.
+- **Probabilistic `Lottery`, `Limit` Descriptors & `Request` Content Negotiation (`swiftpy/support/lottery.py`, `swiftpy/cache/rate_limiter.py`, `swiftpy/http/request.py`):**
+  - Added CSPRNG-backed `Lottery`, `LotteryFake` (`always_win()`, `always_lose()`, `fix()`, `force_result_with()`, `determine_results_normally()`, `.winner()`, `.loser()`, `.choose()`, callable invocation) isolated via `ContextVar`.
+  - Added `Limit` (`per_second`, `per_minute`, `per_minutes`, `per_hour`, `per_hours`, `per_day`, `per_days`, `none`, `.by()`) and `Unlimited` descriptors integrated with `ExceptionHandler.throttle()` and `RateLimiter`.
+  - Added `Request.is_()`, `is_json()`, `ajax()`, `wants_json()`, `accepts_any_content_type()`, `expects_json()`, and `prefers_html()` with RFC 9110 `Accept` quality/specificity parsing driving API-first JSON vs. HTML error negotiation.
+- **Exports, CI, Tests & Documentation:**
+  - Exported `Limit`, `Lottery`, `LotteryFake`, `ReportableHandler`, `ShouldntReport`, `Unlimited`, `areport`, and `report` across `swiftpy`, `swiftpy.core.exceptions`, `swiftpy.http.exceptions`, `swiftpy.cache`, `swiftpy.support`, and `swiftpy.helpers`.
+  - Added `tests/core/test_error_handling_v053.py`, `tests/support/test_lottery.py`, `tests/cache/test_limit.py`, `tests/http/test_request_negotiation.py`, and `tests/typing/test_v053_error_handling_typing.py`.
+
+### Changed
+- **Browser HTML Error Negotiation:** Requests that explicitly prefer HTML (such as browsers sending `Accept: text/html, ...` without preferring JSON) now receive rendered HTML error pages instead of JSON by default; API clients (`Accept: application/json`, `*/*`, missing `Accept`, or `X-Requested-With: XMLHttpRequest`) continue to receive JSON. Strictly JSON-only applications can force JSON unconditionally for all clients via `app.with_exceptions(lambda e: e.should_render_json_when(lambda _req, _exc: True))`.
+- Cleaned internal development annotations, leftover punctuation artifacts, and external framework comparison references across `swiftpy/` source modules and updated error-handling, request/response, routing, rate-limiting, helper, quick-start, and release documentation.
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` & `swiftpy package` dependency floors (`>=0.5.3`), and `uv.lock` to `0.5.3`.
+
 ## [0.5.2] - 2026-12-09
 
 ### Changed

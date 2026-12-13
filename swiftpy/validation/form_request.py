@@ -234,7 +234,7 @@ class FormRequest(Generic[SchemaT_co]):  # noqa: UP046
     ) -> dict[str, Any]:
         """
         Resolve validation rules for this class.
-        Fails closed with ConfigurationError if rule resolution fails (D-9).
+        Fails closed with ConfigurationError if rule resolution fails.
         """
         instance = cls.resolve_instance(request=request, container=container)
         try:

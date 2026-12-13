@@ -485,7 +485,7 @@ def test_scaffolded_packaging_and_plain_mypy_config(
 
     pyproject = (app_dir / "pyproject.toml").read_text(encoding="utf-8")
     assert "[build-system]" in pyproject
-    assert '"swiftpy-framework>=0.5.2"' in pyproject
+    assert '"swiftpy-framework>=0.5.3"' in pyproject
     assert '"pillow>=11.3.0"' in pyproject
     assert "[tool.setuptools.packages.find]" in pyproject
     assert "[tool.mypy]" in pyproject

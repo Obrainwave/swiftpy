@@ -160,7 +160,7 @@ def _compare_attr(lhs: Any, operator: str, rhs: Any) -> bool:
 
 
 class ModelCollection[T: Model](list[T]):
-    """Typed collection of ORM Model instances with Eloquent-inspired helper methods."""
+    """Typed collection of ORM Model instances with collection helper methods."""
 
     @overload
     def contains(self, key: Callable[[T], Any], /) -> bool: ...

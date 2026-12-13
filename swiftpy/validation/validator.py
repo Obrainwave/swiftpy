@@ -580,7 +580,7 @@ class Validator:
         """
         Execute validation across all schema rules non-blockingly.
         Fields are validated concurrently via asyncio.gather outside transactions,
-        or sequentially when an active transaction is present (P3-D4).
+        or sequentially when an active transaction is present.
         """
         if not self.is_payload_dict:
             return ValidationResult(

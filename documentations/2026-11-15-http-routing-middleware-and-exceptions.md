@@ -768,7 +768,7 @@ from swiftpy.core.exceptions import (
 )
 ```
 
-SwiftPY automatically converts framework exceptions into JSON responses:
+SwiftPY automatically converts framework exceptions into JSON responses by default (or rendered HTML templates from `views/errors/` / built-in fallback templates when `request.prefers_html()` and not `request.expects_json()`, customizable via `app.with_exceptions(...)`):
 
 - `HttpException` subclasses -> `{"detail": exc.message}` with `exc.status_code` and `exc.headers`.
 - ORM `ModelNotFoundError` / `RecordNotFoundError` -> `404` `{"detail": exc.message}`.
@@ -825,7 +825,7 @@ def register_exception_handlers(app: Application) -> None:
         )
 ```
 
-Both `@app.exception_handler(ExcType)` and `@app.exception_handler_for(ExcType)` are supported (or call `app.exception_handler.register(ExcType, fn)` directly). Handlers can be `async def` or regular `def` functions and accept `(request, exc)` or `(exc, request)`; lookup walks the exception's MRO so more specific exception subclasses take precedence over base classes.
+Both `@app.exception_handler(ExcType)` and `@app.exception_handler_for(ExcType)` are supported (alongside `app.with_exceptions(...)` with `report()`, `dont_report()`, `stop_ignoring()`, `context()`, `throttle()`, `render()`, `should_render_json_when()`, and `respond()`). Handlers can be `async def` or regular `def` functions and accept `(request, exc)` or `(exc, request)`; lookup walks the exception's MRO so more specific exception subclasses take precedence over base classes.
 
 ### Production vs Debug Error Masking
 

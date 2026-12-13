@@ -88,7 +88,7 @@ jobs:
 
       - name: Run Pyrefly
         run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/cache/ swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/http/exceptions.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/cache/test_rate_limiter.py tests/cache/test_rate_limiter_redis.py tests/cache/test_rate_limiter_concurrency.py tests/cache/test_driver_correctness.py tests/cache/test_memory_cache.py tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/support/test_strings.py tests/support/test_str_core.py tests/support/test_str_identifiers_and_markdown.py tests/support/test_stringable.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
+          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/cache/ swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/core/_error_pages.py swiftpy/http/exceptions.py swiftpy/http/request.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/cache/test_limit.py tests/cache/test_rate_limiter.py tests/cache/test_rate_limiter_redis.py tests/cache/test_rate_limiter_concurrency.py tests/cache/test_driver_correctness.py tests/cache/test_memory_cache.py tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/core/test_error_handling_v053.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/http/test_request_negotiation.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/support/test_lottery.py tests/support/test_strings.py tests/support/test_str_core.py tests/support/test_str_identifiers_and_markdown.py tests/support/test_stringable.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
       - name: Dependency security audit
         run: uv run --no-sync --with pip-audit pip-audit --desc on
@@ -103,6 +103,7 @@ jobs:
           uv venv /tmp/swiftpy-wheel-smoke --python 3.12 --clear
           uv pip install --python /tmp/swiftpy-wheel-smoke/bin/python dist/*.whl
           /tmp/swiftpy-wheel-smoke/bin/swiftpy --help
+          test "$(/tmp/swiftpy-wheel-smoke/bin/swiftpy --version | tr -d '\r\n')" = "swiftpy 0.5.3"
           (
             cd /tmp && /tmp/swiftpy-wheel-smoke/bin/python -c '
           import asyncio
@@ -119,6 +120,7 @@ jobs:
               Command,
               ConnectionException,
               DiscoveredPackage,
+              ExceptionHandler,
               FakeSequence,
               HtmlString,
               Http,
@@ -137,6 +139,9 @@ jobs:
               ImageOperationError,
               ImageSecurityError,
               ImageSourceError,
+              Limit,
+              Lottery,
+              LotteryFake,
               Number,
               PackageRegistry,
               PackageTestCase,
@@ -144,14 +149,17 @@ jobs:
               RateLimiter,
               RateLimiterFake,
               RateLimiterManager,
+              ReportableHandler,
               Request,
               RequestException,
+              ShouldntReport,
               Sleep,
               Str,
               Stringable,
               Timebox,
               TranslationError,
               Translator,
+              Unlimited,
               Uri,
               View,
               ViewComponent,
@@ -159,6 +167,7 @@ jobs:
               abort_if,
               abort_unless,
               app_path,
+              areport,
               asset,
               atrans,
               atrans_choice,
@@ -184,6 +193,7 @@ jobs:
               rate_limiter,
               re_replace_array,
               redirect,
+              report,
               resolve,
               resource_path,
               retry,
@@ -347,6 +357,35 @@ jobs:
               assert isinstance(trans_choice("messages.items", 2), str)
               assert isinstance(await atrans_choice("messages.items", 2), str)
               assert isinstance(__("messages.welcome"), str)
+              with Lottery.always_win():
+                  assert Lottery.odds(1, 1000).winner(lambda: "won").choose() == "won"
+              assert Limit.per_minute(50).by("smoke").decay_seconds == 60.0
+              assert isinstance(Limit.none(), Unlimited)
+              assert issubclass(type("_SmokeIgnore", (ShouldntReport, Exception), {}), ShouldntReport)
+              seen_v053 = []
+              app.with_exceptions(lambda h: h.report(lambda exc: seen_v053.append(str(exc))).stop())
+              await areport(RuntimeError("v053-smoke"))
+              assert seen_v053 == ["v053-smoke"]
+              report("v053-sync-smoke")
+              await app.exception_handler.aclose()
+              assert "v053-sync-smoke" in seen_v053
+              html_sent = []
+              async def html_send(msg):
+                  html_sent.append(msg)
+              html_scope = {
+                  "type": "http",
+                  "asgi": {"version": "3.0"},
+                  "method": "GET",
+                  "path": "/missing-v053",
+                  "raw_path": b"/missing-v053",
+                  "query_string": b"",
+                  "headers": [(b"accept", b"text/html")],
+              }
+              await app(html_scope, receive, html_send)
+              assert html_sent[0]["status"] == 404
+              html_headers = dict(html_sent[0]["headers"])
+              assert b"text/html" in html_headers[b"content-type"]
+              assert b"404" in html_sent[1]["body"]
 
           asyncio.run(main())
           '
@@ -422,6 +461,9 @@ jobs:
             cd /tmp/swiftpy-pyrefly-smoke
             /tmp/swiftpy-wheel-smoke/bin/swiftpy new ci_smoke_api
             cd ci_smoke_api
+            /tmp/swiftpy-wheel-smoke/bin/swiftpy vendor:publish --tag=swiftpy-errors
+            test -f views/errors/404.html
+            test -f views/errors/5xx.html
             cat <<'EOF' > v041_typing_contract_smoke.py
           from __future__ import annotations
 
@@ -448,6 +490,7 @@ jobs:
               DeferredCallback,
               DiscoveredPackage,
               DumpAndDie,
+              ExceptionHandler,
               ExtensionsRule,
               FakeSequence,
               FileRule,
@@ -472,6 +515,9 @@ jobs:
               ImageRule,
               ImageSecurityError,
               ImageSourceError,
+              Limit,
+              Lottery,
+              LotteryFake,
               MimesRule,
               MimeTypesRule,
               Model,
@@ -485,9 +531,11 @@ jobs:
               RateLimiter,
               RateLimiterFake,
               RateLimiterManager,
+              ReportableHandler,
               Request,
               RequestException,
               Response,
+              ShouldntReport,
               Sleep,
               SleepFake,
               SometimesRule,
@@ -497,6 +545,7 @@ jobs:
               TranslationError,
               Translator,
               UniqueRule,
+              Unlimited,
               UploadedFile,
               Uri,
               UrlGenerationError,
@@ -513,6 +562,7 @@ jobs:
               action,
               app as app_helper,
               app_path,
+              areport,
               asset,
               atap,
               atrans,
@@ -544,6 +594,7 @@ jobs:
               rate_limiter,
               re_replace_array,
               redirect,
+              report,
               resolve,
               resource_path,
               retry,
@@ -818,6 +869,37 @@ jobs:
               _atc = assert_type(await atrans_choice("messages.items", 5), str)
               _ = (_s_cls, _s_obj, _val, _esc, _cls, _rep, _snk, _plu, _sng, _uid, _uli, _md, _tr, _tc, _atc, str_)
               return _of
+
+
+          async def check_error_handling_v053_contracts(
+              app: Application,
+              req: Request,
+              resp: Response,
+          ) -> Application:
+              _lim = assert_type(Limit.per_minute(100).by("smoke"), Limit)
+              _none = assert_type(Limit.none(), Unlimited)
+              _lot = assert_type(Lottery.odds(1, 100), Lottery)
+              _is_admin = assert_type(req.is_("admin/*"), bool)
+              _wants = assert_type(req.wants_json(), bool)
+              _expects = assert_type(req.expects_json(), bool)
+              _prefers = assert_type(req.prefers_html(), bool)
+              assert issubclass(ShouldntReport, object)
+
+              def _rep(exc: Exception) -> None:
+                  return None
+
+              def _cfg(exceptions: ExceptionHandler) -> None:
+                  _rh = assert_type(exceptions.report(_rep).stop(), ReportableHandler)
+                  assert_type(exceptions.throttle(lambda exc: _lim if isinstance(exc, Exception) else _lot), ExceptionHandler)
+                  assert_type(exceptions.should_render_json_when(lambda r, e: r.is_("api/*")), ExceptionHandler)
+                  assert_type(exceptions.dont_report_duplicates(), ExceptionHandler)
+                  _ = _rh
+
+              _app_res = assert_type(app.with_exceptions(_cfg), Application)
+              report("smoke-notice")
+              await areport(RuntimeError("smoke-async"))
+              _ = (_none, _is_admin, _wants, _expects, _prefers, resp)
+              return _app_res
 
 
           def check_auth_contracts() -> AuthUser:

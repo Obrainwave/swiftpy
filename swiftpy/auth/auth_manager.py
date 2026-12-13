@@ -573,7 +573,7 @@ class AuthProxy:
     """
     Request-scoped authentication proxy for a specific guard or default guard.
 
-    Provides Laravel-like `.check()`, `.user()`, `.guest()`, and `.id()`
+    Provides `.check()`, `.user()`, `.guest()`, and `.id()`
     methods bound to the current task-scoped Context.
     """
 
@@ -1731,7 +1731,7 @@ class AuthManager:
 
 class Auth:
     """
-    Static authentication facade providing Laravel-inspired ``Auth.attempt()``,
+    Static authentication facade providing ``Auth.attempt()``,
     ``Auth.attempt_when()``, ``Auth.login()``, ``Auth.login_using_id()``,
     ``Auth.once()``, and session/context inspection helpers.
     """

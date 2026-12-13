@@ -144,7 +144,7 @@ async def require_jwt(
         except RuntimeError:
             pass
 
-    # 5. Decode and cryptographically verify token (P2-A4: log detail server-side, return generic 401 message)
+    # 5. Decode and cryptographically verify token (log detail server-side, return generic 401 message)
     try:
         payload = active_issuer.decode_token(
             token,
@@ -185,7 +185,7 @@ async def require_jwt(
         except TokenRevokedError:
             raise
         except Exception as exc:
-            # If Redis connection fails unexpectedly, log server-side and fail closed with generic 503 (P2-A4)
+            # If Redis connection fails unexpectedly, log server-side and fail closed with generic 503
             logger.exception(
                 "Authentication service unavailable: Redis blacklist check failed"
             )

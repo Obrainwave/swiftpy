@@ -568,6 +568,20 @@ Invalid, tampered, truncated, cross-mode (`serialize=False` decrypted with `seri
 
 ## Additional Support Helpers
 
+- **`Lottery` & `LotteryFake`**: CSPRNG-backed probabilistic selector (`Lottery.odds(1, 100)`, `Lottery(0.25)`, `.winner(fn)`, `.loser(fn)`, `.choose(times=...)`) with `ContextVar`-isolated test hooks (`Lottery.always_win()`, `Lottery.always_lose()`, `Lottery.fix([...])`, `Lottery.force_result_with(fn)`, and `Lottery.determine_results_normally()`) used for sampling tasks and `exceptions.throttle(...)`:
+
+  ```python
+  from swiftpy import Lottery
+
+  result = (
+      Lottery.odds(1, 10)
+      .winner(lambda: "sampled")
+      .loser(lambda: "skipped")
+      .choose()
+  )
+  ```
+
+- **`report(exc)` / `await areport(exc)` & `ShouldntReport`** ([Error Handling & Exceptions](2026-11-20-error-handling.md)): Manually report non-fatal exceptions or messages to the active application `ExceptionHandler`, or inherit from `ShouldntReport` on domain exception classes to bypass default reporting automatically.
 - **`public_path()` / `resource_path()` / `lang_path()` / `views_path()`**: Additional lexical path helpers alongside `base_path()`, `app_path()`, `config_path()`, `database_path()`, and `storage_path()` (also available as methods on `Application`), guarded against path traversal via `PathNormalizer.normalize()`.
 - **`trans(key, replace=None, locale=None)` / `await atrans(...)` & `Translator`** ([Package Development Guide](2026-11-15-package-development.md#language-files--localization)): Container-scoped JSON localization supporting `namespace::group.key` package overrides (`lang/vendor/<ns>/`), flat `<locale>.json` files, fallback locales, `:placeholder` casing substitution, production zero-`stat` caching with startup `apreload()`, and `ContextVar`-isolated `with translator.with_locale("fr"):`.
 - **`isset(data, *keys)`** ([Application & Config Guide](2026-11-15-core-application-di-and-config.md#helper-functions-isset-env-config-)): Checks whether every key/dot-path exists and is not `None` across dicts, sequences, sets, `Request`, `FormData`, `FormRequest`, `ValidatedData`, `Config`, `Model`, `BaseSchema`, `SimpleNamespace`, and dataclasses.
