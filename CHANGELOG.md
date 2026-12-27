@@ -17,6 +17,9 @@ All notable changes to SwiftPY will be documented in this file.
 - `swiftpy new --force` preserves any existing user-customized `AGENTS.md` and prints a preservation notice rather than overwriting it; generated project `README.md` now references `AGENTS.md`.
 - Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` & `swiftpy package` dependency floors (`>=0.5.4`), `.github/workflows/ci.yml` wheel smoke checks, documentation references, and `uv.lock` to `0.5.4`.
 
+### Security
+- Added a time-bounded (`2027-01-15`) and AST reachability-guarded `pip-audit` waiver for upstream `CVE-2026-137940` in `pillow==13.0.0` (`PIL.ImageMath` integer-overflow DoS, fixed in unreleased Pillow `13.1.0`). Verified via `test_cve_2026_137940_pillow_imagemath_not_used_in_swiftpy` that `swiftpy/` never imports or calls `PIL.ImageMath`.
+
 ## [0.5.3] - 2026-12-13
 
 ### Added

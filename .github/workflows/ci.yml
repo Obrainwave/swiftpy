@@ -91,7 +91,16 @@ jobs:
                   uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/cache/ swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/core/_error_pages.py swiftpy/http/exceptions.py swiftpy/http/request.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/stubs/__init__.py swiftpy/console/commands/new.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/console/test_new_command.py tests/console/test_stubs_and_make.py tests/console/test_phase9_cli_remediation.py tests/cache/test_limit.py tests/cache/test_rate_limiter.py tests/cache/test_rate_limiter_redis.py tests/cache/test_rate_limiter_concurrency.py tests/cache/test_driver_correctness.py tests/cache/test_memory_cache.py tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/core/test_error_handling_v053.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/http/test_request_negotiation.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/support/test_lottery.py tests/support/test_strings.py tests/support/test_str_core.py tests/support/test_str_identifiers_and_markdown.py tests/support/test_stringable.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
             - name: Dependency security audit
-              run: uv run --no-sync --with pip-audit pip-audit --desc on
+              run: |
+                  python3 -c '
+                  from datetime import UTC, date, datetime
+                  expiry = date(2027, 1, 15)
+                  assert datetime.now(UTC).date() <= expiry, (
+                      f"Temporary pip-audit waiver for CVE-2026-137940 expired on {expiry}; "
+                      "upgrade pillow>=13.1.0 and remove --ignore-vuln."
+                  )
+                  '
+                  uv run --no-sync --with pip-audit pip-audit --desc on --ignore-vuln CVE-2026-137940
 
             - name: Build and validate distributions
               run: |
