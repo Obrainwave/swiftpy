@@ -4,6 +4,19 @@ All notable changes to SwiftPY will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-27
+
+### Added
+- **Reverse Slug Helper (`swiftpy/support/_str_ops.py`, `swiftpy/support/strings.py`, `swiftpy/support/stringable.py`):**
+  - Added `Str.unslug(slug, separator="-", *, style="title")` and fluent `Stringable.unslug(...)` to convert delimited slugs back into title-cased (`style="title"`) or APA-cased (`style="apa"`) strings in a single linear split pass while dropping empty separator segments and validating arguments strictly.
+- **Application-Focused `AGENTS.md` Scaffolding (`swiftpy/console/stubs/project/AGENTS.md.stub`, `swiftpy/console/stubs/__init__.py`, `swiftpy/console/commands/new.py`):**
+  - Added `get_project_stub()` and shipped a dedicated application-developer `AGENTS.md` via `swiftpy new` (distinct from the framework contributor `AGENTS.md`), covering the project layout, all `make:*` generators, DI/context isolation, async rules, ORM/migrations, security, and verification gates.
+  - Added `tests/support/test_str_core.py`, `tests/support/test_stringable.py`, `tests/typing/test_v054_unslug_typing.py`, and CLI/AST/import accuracy tests in `tests/console/test_new_command.py` and `tests/console/test_stubs_and_make.py`.
+
+### Changed
+- `swiftpy new --force` preserves any existing user-customized `AGENTS.md` and prints a preservation notice rather than overwriting it; generated project `README.md` now references `AGENTS.md`.
+- Bumped `swiftpy-framework` package version (`pyproject.toml`), `swiftpy new` & `swiftpy package` dependency floors (`>=0.5.4`), `.github/workflows/ci.yml` wheel smoke checks, documentation references, and `uv.lock` to `0.5.4`.
+
 ## [0.5.3] - 2026-12-13
 
 ### Added

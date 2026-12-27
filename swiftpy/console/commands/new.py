@@ -8,6 +8,8 @@ import secrets
 import sys
 from pathlib import Path
 
+from swiftpy.console.stubs import get_project_stub
+
 _NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 DOCKERFILE_CONTENT = """FROM python:3.12-slim-bookworm AS builder
@@ -1795,7 +1797,7 @@ version = "0.1.0"
 description = "A SwiftPY web application"
 requires-python = ">=3.12"
 dependencies = [
-    "swiftpy-framework>=0.5.3",
+    "swiftpy-framework>=0.5.4",
     "uvicorn[standard]>=0.52.4",
     "asyncpg>=0.30.0",
     "redis>=8.1.0",
@@ -1904,6 +1906,10 @@ To spin up the entire application stack (App, PostgreSQL, and Redis):
 ```bash
 docker compose up -d
 ```
+
+## AI Coding Agents
+
+This project includes an `AGENTS.md` file in the root directory with strict architectural, async, database, security, and testing guidelines tailored for AI coding agents working on this SwiftPY application.
 """
 
 
@@ -2054,6 +2060,7 @@ class NewCommand:
             "main.py": MAIN_PY_CONTENT,
             "pyproject.toml": _get_pyproject_toml(raw_name),
             "README.md": _get_readme(raw_name),
+            "AGENTS.md": get_project_stub("AGENTS.md"),
             "routes/__init__.py": "from __future__ import annotations\n",
             "routes/api.py": ROUTES_API_PY_CONTENT,
             "app/ai/agents/assistant_agent.py": ASSISTANT_AGENT_CONTENT,
@@ -2111,17 +2118,29 @@ class NewCommand:
             "storage/logs/.gitkeep": "",
         }
 
-        existing_env = (target_dir / ".env").exists()
+        preserved_rel_paths = frozenset({".env", "AGENTS.md"})
 
         for rel_path, content in files.items():
             dest = target_dir / rel_path
-            # Preserve existing .env and secret keys when overwriting via --force
-            if rel_path == ".env" and existing_env:
+            _validate_safe_path(dest)
+
+            # Preserve existing .env (secret keys) and user-customized AGENTS.md on --force
+            if rel_path in preserved_rel_paths and dest.exists():
+                if not dest.is_file():
+                    raise SystemExit(
+                        f"Refusing to overwrite non-file at {dest}; expected a regular file."
+                    )
+                if rel_path == "AGENTS.md":
+                    print(f"Preserved existing AGENTS.md: {raw_name}/AGENTS.md")
                 continue
 
-            _validate_safe_path(dest)
             dest.parent.mkdir(parents=True, exist_ok=True)
             _validate_safe_path(dest)
+
+            if dest.exists() and not dest.is_file():
+                raise SystemExit(
+                    f"Refusing to overwrite non-file at {dest}; expected a regular file."
+                )
 
             dest.write_text(content, encoding="utf-8")
 

@@ -489,3 +489,83 @@ class TestAuditRegressions:
             Str.slug("a@b", "-", dictionary={"@": "at", "t": "x"}) == "a-at-b"
         )
         assert _slug_allowed_chars_re.cache_info().maxsize == 64
+
+
+class TestUnslug:
+    @pytest.mark.parametrize(
+        ("slug", "expected_title", "expected_apa"),
+        [
+            ("my-first-post", "My First Post", "My First Post"),
+            ("the-art-of-war", "The Art Of War", "The Art of War"),
+            ("swiftpy-05-framework", "Swiftpy 05 Framework", "Swiftpy 05 Framework"),
+            ("--a--b--", "A B", "A B"),
+            ("in-the-end", "In The End", "In the End"),
+            ("a", "A", "A"),
+            ("", "", ""),
+        ],
+    )
+    def test_unslug_basic_and_styles(
+        self, slug: str, expected_title: str, expected_apa: str
+    ) -> None:
+        assert Str.unslug(slug) == expected_title
+        assert Str.unslug(slug, style="title") == expected_title
+        assert Str.unslug(slug, style="apa") == expected_apa
+
+    def test_unslug_custom_separators_and_edge_cases(self) -> None:
+        assert Str.unslug("my_first_post", "_") == "My First Post"
+        assert Str.unslug("the_art_of_war", separator="_", style="apa") == "The Art of War"
+        assert Str.unslug("a.b.c", separator=".") == "A B C"
+        assert Str.unslug("a--b--c", separator="--") == "A B C"
+        assert Str.unslug("hello\\world", separator="\\") == "Hello World"
+        assert Str.unslug("singleword") == "Singleword"
+        assert Str.unslug("----") == ""
+        assert Str.unslug("___", separator="_") == ""
+        assert Str.unslug("   -   -   ") == ""
+        assert Str.unslug("  my-first-post  ") == "My First Post"
+        assert Str.unslug("foo - bar") == "Foo Bar"
+        assert Str.unslug("my-first-post\n") == "My First Post"
+        assert Str.unslug("UPPER-CASE-OF-SLUG", style="apa") == "Upper Case of Slug"
+        assert Str.unslug("2nd-edition-of-c++", style="apa") == "2nd Edition of C++"
+        assert Str.unslug("café-crème") == "Café Crème"
+        assert Str.unslug("straße-für-alle", style="apa") == "Straße Für Alle"
+        assert Str.unslug("iphone-15-pro") == "Iphone 15 Pro"
+        assert Str.unslug("hello world-foo", "-") == "Hello World Foo"
+        assert Str.unslug("snake_case-mixed", "-") == "Snake_Case Mixed"
+
+    def test_unslug_roundtrip_stability_with_slug(self) -> None:
+        corpus = [
+            "My First Post",
+            "The Art of War",
+            "SwiftPY 0.5 Framework",
+            "user@example",
+            "Straße №1",
+            "  hello   world  ",
+            "iPhone 15 Pro",
+            "---",
+            "",
+        ]
+        for raw in corpus:
+            for sep in ("-", "_", ".", "--", "\\"):
+                slugged = Str.slug(raw, sep)
+                unslugged = Str.unslug(slugged, sep)
+                assert Str.slug(unslugged, sep) == slugged
+                unslugged_apa = Str.unslug(slugged, sep, style="apa")
+                assert Str.slug(unslugged_apa, sep) == slugged
+
+    def test_unslug_validation_errors(self) -> None:
+        bad_slug: Any = 123
+        bad_sep: Any = None
+        bad_style: Any = 42
+        bad_style_name: Any = "kebab"
+
+        with pytest.raises(TypeError, match="slug must be a str"):
+            Str.unslug(bad_slug)
+        with pytest.raises(TypeError, match="separator must be a str"):
+            Str.unslug("a-b", bad_sep)
+        with pytest.raises(ValueError, match="separator cannot be empty"):
+            Str.unslug("a-b", "")
+        with pytest.raises(TypeError, match="style must be a str"):
+            Str.unslug("a-b", style=bad_style)
+        with pytest.raises(ValueError, match="style must be 'title' or 'apa'"):
+            Str.unslug("a-b", style=bad_style_name)
+

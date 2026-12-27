@@ -144,7 +144,12 @@ Str.singular("children")                     # "child"
 Str.ascii("û")                               # "u"
 Str.transliterate("ⓣⓔⓢⓣ@ⓛⓐⓡⓐⓥⓔⓛ.ⓒⓞⓜ")      # "test@laravel.com"
 Str.slug("SwiftPY 0.5 Framework", "-")       # "swiftpy-05-framework"
+Str.unslug("swiftpy-05-framework")           # "Swiftpy 05 Framework"
+Str.unslug("the-art-of-war", style="apa")    # "The Art of War"
+Str.unslug("my_first_post", separator="_")   # "My First Post"
 ```
+
+> **Note on `Str.unslug()` vs. `Str.headline()`:** Slugs discard original casing, punctuation, diacritics, and dictionary substitutions (`@` -> `at`), so `Str.unslug()` is inherently lossy; its contract guarantees round-trip stability (`Str.slug(Str.unslug(s, sep), sep) == s` for generated slugs). Unlike `Str.headline()`, which splits across all separators and camelCase/acronym runs, `Str.unslug()` splits strictly on the chosen `separator` in a single pass and supports `style="title"` (default) or `style="apa"` minor-word casing.
 
 By default, `Str.markdown()` and `Str.inline_markdown()` render GitHub-Flavored Markdown safely with raw HTML stripped (`html_input="strip"`) and an explicit safe-scheme allowlist (`http`, `https`, `mailto`, `tel`, plus relative and fragment links) enforced by `allow_unsafe_links=False` (blocking `javascript:`, `vbscript:`, `file:`, `data:`, `blob:`, and other non-allowlisted URI schemes):
 
@@ -211,6 +216,9 @@ slug = (
     .to_string()
 )
 # "hello-world"
+
+title = Str.of("the-art-of-war").unslug(style="apa").to_string()
+# "The Art of War"
 
 proxy_snake = string().snake("FooBar")  # "foo_bar"
 ```

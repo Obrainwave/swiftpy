@@ -18,6 +18,7 @@ from swiftpy.support._markdown import (
 )
 from swiftpy.support._str_ops import (
     MAX_REPEAT_OUTPUT,
+    UnslugStyle,
     accepts_optional_positional_count,
     class_basename,
     reject_awaitable_result,
@@ -100,6 +101,7 @@ from swiftpy.support._str_ops import (
     str_ucfirst,
     str_ucsplit,
     str_ucwords,
+    str_unslug,
     str_unwrap,
     str_upper,
     str_word_count,
@@ -595,6 +597,15 @@ class Stringable:
     def ucwords(self, separators: str = " \t\r\n\f\v") -> Stringable:
         """Uppercase the first character of each word."""
         return Stringable(str_ucwords(self._value, separators=separators))
+
+    def unslug(
+        self,
+        separator: str = "-",
+        *,
+        style: UnslugStyle = "title",
+    ) -> Stringable:
+        """Convert the delimited slug back into a title-cased or APA-cased string."""
+        return Stringable(str_unslug(self._value, separator, style=style))
 
     def unwrap(self, before: str, after: str | None = None) -> Stringable:
         """Remove ``before`` and ``after`` wrappers from the ends of the string."""

@@ -159,6 +159,7 @@ _LAST_ULID_RAND: int = 0
 type RandomStringFactory = Callable[[int], str] | Callable[[], str]
 type UuidFactory = Callable[[datetime | None], uuid.UUID | str] | Callable[[], uuid.UUID | str]
 type UlidFactory = Callable[[datetime | None], str] | Callable[[], str]
+type UnslugStyle = Literal["title", "apa"]
 
 # Two-tier test factories: ContextVar override (task-isolated) > process-level factory > CSPRNG
 _RANDOM_FACTORY_GLOBAL: RandomStringFactory | None = None
@@ -1536,6 +1537,55 @@ def str_slug(
         text = re.sub(rf"(?:{re.escape(sep)})+", _literal_repl(sep), text)
         text = text.strip(sep)
     return text
+
+
+def str_unslug(
+    slug: str,
+    separator: str = "-",
+    *,
+    style: UnslugStyle = "title",
+) -> str:
+    """Convert a delimited slug back into a title-cased or APA-cased string."""
+    text = require_str(slug, name="slug", method="Str.unslug")
+    sep = require_str(separator, name="separator", method="Str.unslug")
+    if not sep:
+        raise ValueError("Str.unslug() separator cannot be empty.")
+
+    style_value: object = style
+    if not isinstance(style_value, str):
+        raise TypeError(
+            f"Str.unslug() style must be a str, got {type(style_value).__name__}."
+        )
+    if style_value not in ("title", "apa"):
+        raise ValueError(
+            f"Str.unslug() style must be 'title' or 'apa', got {style_value!r}."
+        )
+
+    if not text:
+        return ""
+
+    words = [word for raw in text.split(sep) if (word := raw.strip())]
+    if not words:
+        return ""
+
+    if all(word.isascii() and word.isalnum() for word in words):
+        if style_value == "apa":
+            last_idx = len(words) - 1
+            return " ".join(
+                word.capitalize()
+                if (
+                    idx == 0
+                    or idx == last_idx
+                    or len(word) >= 4
+                    or word.lower() not in _APA_MINOR_WORDS
+                )
+                else word.lower()
+                for idx, word in enumerate(words)
+            )
+        return " ".join(word.capitalize() for word in words)
+
+    joined = " ".join(words)
+    return str_apa(joined) if style_value == "apa" else str_title(joined)
 
 
 def str_to_base64(string: str) -> str:

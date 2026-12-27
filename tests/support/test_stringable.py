@@ -474,3 +474,27 @@ class TestStringableAuditRegressions:
         fixed = "11111111-1111-7111-8111-111111111111"
         with Str.fake_uuids(lambda: fixed):
             assert str(Str.uuid()) == fixed
+
+    def test_unslug_fluent_chaining_and_immutability(self) -> None:
+        original = Str.of("the-art-of-war")
+        titled = original.unslug()
+        apa_titled = original.unslug(style="apa")
+
+        assert isinstance(titled, Stringable)
+        assert isinstance(apa_titled, Stringable)
+        assert str(original) == "the-art-of-war"
+        assert str(titled) == "The Art Of War"
+        assert str(apa_titled) == "The Art of War"
+        assert Str.of("Hello World").slug().unslug().value() == "Hello World"
+        assert Str.of("my_first_post").unslug("_").to_string() == "My First Post"
+        assert Str.of("  foo - bar  ").unslug().value() == "Foo Bar"
+
+        bad_sep: Any = 123
+        bad_style: Any = "kebab"
+        with pytest.raises(TypeError, match="separator must be a str"):
+            Str.of("a-b").unslug(bad_sep)
+        with pytest.raises(ValueError, match="separator cannot be empty"):
+            Str.of("a-b").unslug("")
+        with pytest.raises(ValueError, match="style must be 'title' or 'apa'"):
+            Str.of("a-b").unslug(style=bad_style)
+

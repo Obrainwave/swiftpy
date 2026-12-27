@@ -1,950 +1,957 @@
 name: CI
 
 on:
-  push:
-    branches: [main, develop]
-  pull_request:
-    branches: [main, develop]
+    push:
+        branches: [main, develop]
+    pull_request:
+        branches: [main, develop]
 
 permissions:
-  contents: read
+    contents: read
 
 jobs:
-  test:
-    name: Test, lint, type-check, and package validation
-    runs-on: ubuntu-latest
+    test:
+        name: Test, lint, type-check, and package validation
+        runs-on: ubuntu-latest
 
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
+        services:
+            postgres:
+                image: pgvector/pgvector:pg16
+                env:
+                    POSTGRES_DB: swiftpy
+                    POSTGRES_USER: postgres
+                    POSTGRES_PASSWORD: secret
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres -d swiftpy"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
+
+            redis:
+                image: redis:7-alpine
+                command: "redis-server --requirepass secret"
+                ports:
+                    - 6379:6379
+                options: >-
+                    --health-cmd "redis-cli -a secret ping"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
+
         env:
-          POSTGRES_DB: swiftpy
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: secret
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d swiftpy"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+            APP_ENV: testing
+            APP_KEY: "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            JWT_SECRET: "very-long-and-secure-test-jwt-secret-key-32bytes!"
+            AUTH_KEY_PEPPER: "very-long-and-secure-test-auth-pepper-32bytes!"
+            DB_CONNECTION: postgresql
+            DATABASE_DEFAULT: postgresql
+            DB_HOST: localhost
+            DB_PORT: 5432
+            DB_DATABASE: swiftpy
+            DB_USERNAME: postgres
+            DB_PASSWORD: secret
+            DB_POOL_MAX_SIZE: 20
+            REDIS_HOST: localhost
+            REDIS_PORT: 6379
+            REDIS_PASSWORD: secret
 
-      redis:
-        image: redis:7-alpine
-        command: "redis-server --requirepass secret"
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli -a secret ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-    env:
-      APP_ENV: testing
-      APP_KEY: "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-      JWT_SECRET: "very-long-and-secure-test-jwt-secret-key-32bytes!"
-      AUTH_KEY_PEPPER: "very-long-and-secure-test-auth-pepper-32bytes!"
-      DB_CONNECTION: postgresql
-      DATABASE_DEFAULT: postgresql
-      DB_HOST: localhost
-      DB_PORT: 5432
-      DB_DATABASE: swiftpy
-      DB_USERNAME: postgres
-      DB_PASSWORD: secret
-      DB_POOL_MAX_SIZE: 20
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-      REDIS_PASSWORD: secret
+            - name: Install uv
+              uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+              with:
+                  enable-cache: true
 
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+            - name: Set up Python 3.12
+              run: uv python install 3.12
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
-        with:
-          enable-cache: true
+            - name: Install SwiftPY development dependencies
+              run: uv sync --group dev --frozen || uv sync --group dev
 
-      - name: Set up Python 3.12
-        run: uv python install 3.12
+            - name: Run pytest with coverage gate
+              run: COVERAGE_FILE=/tmp/.coverage uv run pytest -vv -ra --durations=30 --timeout=120 --timeout-method=thread --cov=swiftpy --cov-report=term-missing --cov-fail-under=80
 
-      - name: Install SwiftPY development dependencies
-        run: uv sync --group dev --frozen || uv sync --group dev
+            - name: Run Ruff
+              run: uv run ruff check .
 
-      - name: Run pytest with coverage gate
-        run: COVERAGE_FILE=/tmp/.coverage uv run pytest -vv -ra --durations=30 --timeout=120 --timeout-method=thread --cov=swiftpy --cov-report=term-missing --cov-fail-under=80
+            - name: Run strict mypy
+              run: |
+                  uv run --no-sync --with jinja2 --with aiosmtplib mypy swiftpy
+                  uv run mypy swiftpy
+                  uv run mypy .
+                  uv run mypy --explicit-package-bases .
+                  uv run mypy --strict tests/typing/
 
-      - name: Run Ruff
-        run: uv run ruff check .
+            - name: Run Pyrefly
+              run: |
+                  uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/cache/ swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/core/_error_pages.py swiftpy/http/exceptions.py swiftpy/http/request.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/stubs/__init__.py swiftpy/console/commands/new.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/console/test_new_command.py tests/console/test_stubs_and_make.py tests/console/test_phase9_cli_remediation.py tests/cache/test_limit.py tests/cache/test_rate_limiter.py tests/cache/test_rate_limiter_redis.py tests/cache/test_rate_limiter_concurrency.py tests/cache/test_driver_correctness.py tests/cache/test_memory_cache.py tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/core/test_error_handling_v053.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/http/test_request_negotiation.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/support/test_lottery.py tests/support/test_strings.py tests/support/test_str_core.py tests/support/test_str_identifiers_and_markdown.py tests/support/test_stringable.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
 
-      - name: Run strict mypy
-        run: |
-          uv run --no-sync --with jinja2 --with aiosmtplib mypy swiftpy
-          uv run mypy swiftpy
-          uv run mypy .
-          uv run mypy --explicit-package-bases .
-          uv run mypy --strict tests/typing/
+            - name: Dependency security audit
+              run: uv run --no-sync --with pip-audit pip-audit --desc on
 
-      - name: Run Pyrefly
-        run: |
-          uvx pyrefly check --python-interpreter-path .venv/bin/python --error=no-any-return-implicit swiftpy/cache/ swiftpy/images/ swiftpy/http/client/ swiftpy/database/ swiftpy/support/ swiftpy/helpers/ swiftpy/views/ swiftpy/translation/ swiftpy/core/packages.py swiftpy/core/config.py swiftpy/core/providers/base.py swiftpy/core/exceptions.py swiftpy/core/_error_pages.py swiftpy/http/exceptions.py swiftpy/http/request.py swiftpy/http/router.py swiftpy/filesystem/paths.py swiftpy/validation/validator.py swiftpy/console/command.py swiftpy/console/loader.py swiftpy/console/cli.py swiftpy/console/commands/about.py swiftpy/console/commands/cache.py swiftpy/console/commands/vendor_publish.py swiftpy/console/commands/optimize.py swiftpy/console/commands/reload.py swiftpy/console/commands/package.py swiftpy/testing/package_test_case.py config/ app/ routes/ database/ main.py tests/typing/ tests/packages/ tests/translation/ tests/images/ tests/http_client/ tests/cache/test_limit.py tests/cache/test_rate_limiter.py tests/cache/test_rate_limiter_redis.py tests/cache/test_rate_limiter_concurrency.py tests/cache/test_driver_correctness.py tests/cache/test_memory_cache.py tests/core/test_path_helpers.py tests/core/test_helpers.py tests/core/test_exceptions.py tests/core/test_error_handling_v053.py tests/http/test_url_helpers.py tests/http/test_abort_helpers.py tests/http/test_request_negotiation.py tests/support/test_values.py tests/support/test_flow.py tests/support/test_dates.py tests/support/test_debug.py tests/support/test_crypt.py tests/support/test_benchmark.py tests/support/test_defer.py tests/support/test_sleep.py tests/support/test_timebox.py tests/support/test_uri.py tests/support/test_lottery.py tests/support/test_strings.py tests/support/test_str_core.py tests/support/test_str_identifiers_and_markdown.py tests/support/test_stringable.py tests/views/ tests/validation/test_validator_helper.py tests/filesystem/test_paths.py
+            - name: Build and validate distributions
+              run: |
+                  uv build
+                  uv run --with twine twine check dist/*
 
-      - name: Dependency security audit
-        run: uv run --no-sync --with pip-audit pip-audit --desc on
-
-      - name: Build and validate distributions
-        run: |
-          uv build
-          uv run --with twine twine check dist/*
-
-      - name: Smoke-test built wheel in isolated clean venv
-        run: |
-          uv venv /tmp/swiftpy-wheel-smoke --python 3.12 --clear
-          uv pip install --python /tmp/swiftpy-wheel-smoke/bin/python dist/*.whl
-          /tmp/swiftpy-wheel-smoke/bin/swiftpy --help
-          test "$(/tmp/swiftpy-wheel-smoke/bin/swiftpy --version | tr -d '\r\n')" = "swiftpy 0.5.3"
-          (
-            cd /tmp && /tmp/swiftpy-wheel-smoke/bin/python -c '
-          import asyncio
-          import io
-          import pathlib
-          from PIL import Image as PILImage
-          import swiftpy
-          import swiftpy.testing
-          from swiftpy import (
-              AboutCommand,
-              Application,
-              BatchInProgressException,
-              Benchmark,
-              Command,
-              ConnectionException,
-              DiscoveredPackage,
-              ExceptionHandler,
-              FakeSequence,
-              HtmlString,
-              Http,
-              HttpBatch,
-              HttpClientException,
-              HttpFake,
-              HttpPool,
-              HttpRequest,
-              HttpResponse,
-              Image,
-              ImageDecodeError,
-              ImageDependencyError,
-              ImageException,
-              ImageFormatError,
-              ImageManager,
-              ImageOperationError,
-              ImageSecurityError,
-              ImageSourceError,
-              Limit,
-              Lottery,
-              LotteryFake,
-              Number,
-              PackageRegistry,
-              PackageTestCase,
-              PendingRequest,
-              RateLimiter,
-              RateLimiterFake,
-              RateLimiterManager,
-              ReportableHandler,
-              Request,
-              RequestException,
-              ShouldntReport,
-              Sleep,
-              Str,
-              Stringable,
-              Timebox,
-              TranslationError,
-              Translator,
-              Unlimited,
-              Uri,
-              View,
-              ViewComponent,
-              __,
-              abort_if,
-              abort_unless,
-              app_path,
-              areport,
-              asset,
-              atrans,
-              atrans_choice,
-              atransform,
-              base_path,
-              blank,
-              class_basename,
-              config_path,
-              database_path,
-              decrypt,
-              defer,
-              deferred_scope,
-              e,
-              encrypt,
-              filled,
-              json_response,
-              lang_path,
-              literal,
-              now,
-              once,
-              pluralize,
-              public_path,
-              rate_limiter,
-              re_replace_array,
-              redirect,
-              report,
-              resolve,
-              resource_path,
-              retry,
-              secure_asset,
-              secure_url,
-              singularize,
-              snake_case,
-              storage_path,
-              str_,
-              string,
-              tap,
-              throw_if,
-              throw_unless,
-              today,
-              trans,
-              trans_choice,
-              transform,
-              validator,
-              view,
-              views_path,
-          )
-          from swiftpy.ai.client import AI, AIClient
-          from swiftpy.ai.embeddings import EmbeddingsClient, generate_deterministic_embedding
-
-          assert hasattr(swiftpy, "ai")
-          assert hasattr(swiftpy, "translation")
-          assert (pathlib.Path(swiftpy.__file__).resolve().parent / "py.typed").is_file()
-          app = Application(auto_discover_providers=False)
-
-          @app.get("/smoke")
-          async def smoke(req: Request):
-              return json_response({"ok": True})
-
-          sent = []
-          async def receive():
-              return {"type": "http.request", "body": b"", "more_body": False}
-
-          async def send(msg):
-              sent.append(msg)
-
-          async def main():
-              scope = {
-                  "type": "http",
-                  "asgi": {"version": "3.0"},
-                  "method": "GET",
-                  "path": "/smoke",
-                  "raw_path": b"/smoke",
-                  "query_string": b"",
-                  "headers": [],
-              }
-              await app(scope, receive, send)
-              assert sent[0]["status"] == 200
-              fake = AI.fake("smoke-ok")
-              resp = await AI.chat().user("hello").send()
-              assert resp.content == "smoke-ok"
-              fake.restore()
-              vec = generate_deterministic_embedding("hello", dimensions=8)
-              assert len(vec) == 8
-              assert Number.currency(1000, in_="EUR", locale="de") == "1.000,00 €"
-              assert Number.parse("10,123", locale="fr") == 10.123
-              assert Number.spell(102) == "one hundred and two"
-              assert Number.trim(12.0) == 12
-              with Number.with_locale("fr"):
-                  assert Number.format(1000.5) == "1 000,5"
-              assert Number.default_locale() == "en"
-              assert base_path().name != ""
-              assert app_path("x").parent.name == "app"
-              assert config_path("app.py").name == "app.py"
-              assert database_path("x").parent.name == "database"
-              assert storage_path("x").parent.name == "storage"
-              app.config.set("app.url", "http://localhost:8000")
-              assert asset("img/a.png") == "http://localhost:8000/img/a.png"
-              assert secure_asset("img/a.png") == "https://localhost:8000/img/a.png"
-              assert secure_url("u", [1]) == "https://localhost:8000/u/1"
-              assert redirect("/ok").headers["Location"] == "/ok"
-              abort_if(False, 400)
-              abort_unless(True, 400)
-              assert throw_if(False, ValueError) is False
-              assert throw_unless(True, ValueError) is True
-              assert blank("") is True and filled("ok") is True
-              assert literal(a=1).a == 1
-              assert tap([1]).append(2) == [1, 2]
-              assert now().tzinfo is not None and today().hour == 0
-              assert await retry(2, lambda: "ok") == "ok"
-
-              @once
-              def _smoke_once() -> int:
-                  return 7
-
-              assert _smoke_once() == 7
-              app.config.set("app.key", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-              assert decrypt(encrypt({"v": 45})) == {"v": 45}
-              assert transform(5, lambda v: v * 2) == 10
-              assert await atransform(None, lambda v: v, "blank") == "blank"
-              assert (await validator({"n": "Ada"}, {"n": "required"}).validate()).passes()
-              assert Benchmark.value(lambda: 9)[0] == 9
-              ran_defer = []
-              async with deferred_scope():
-                  defer(lambda: ran_defer.append("ok"))
-              assert ran_defer == ["ok"]
-              with Sleep.fake() as sf:
-                  assert await Sleep.for_(1).second().then(lambda: "ok") == "ok"
-                  sf.assert_slept_times(1)
-              assert await Timebox().call(lambda b: b.return_early(), microseconds=100) is not None
-              assert Uri("https://example.com/u").push_onto_query("f", ["a", "b"]).query() == "f=a&f=b"
-              assert view("mail.template").name == "mail.template"
-              with Http.fake({"https://smoke.test/*": Http.response({"ok": True})}) as hf:
-                  hr = await Http.get("https://smoke.test/ping")
-                  assert hr.ok() and hr["ok"] is True
-                  hf.assert_sent_count(1)
-                  pool_out = await Http.pool(lambda p: [p.as_("a").get("https://smoke.test/a")], concurrency=1)
-                  assert isinstance(pool_out["a"], HttpResponse) and pool_out["a"].ok()
-                  batch_out = await Http.batch(lambda b: [b.get("https://smoke.test/b")]).send()
-                  assert isinstance(batch_out[0], HttpResponse) and batch_out[0].ok()
-              assert issubclass(RequestException, HttpClientException)
-              assert issubclass(ConnectionException, HttpClientException)
-              assert issubclass(BatchInProgressException, HttpClientException)
-              assert swiftpy.image.__module__ == "swiftpy.validation.rules.file"
-              assert issubclass(ImageDependencyError, ImportError)
-              img_buf = io.BytesIO()
-              PILImage.new("RGBA", (20, 10), (255, 0, 0, 255)).save(img_buf, format="PNG")
-              out_img = Image.from_bytes(img_buf.getvalue()).cover(12, 12).to_webp().quality(80)
-              assert len(await out_img.to_bytes()) > 0
-              assert await out_img.dimensions() == (12, 12)
-              assert await out_img.mime_type() == "image/webp"
-              assert await out_img.extension() == "webp"
-              assert trans("hello.world") == "hello.world"
-              assert await atrans("hello.world") == "hello.world"
-              assert isinstance(Translator.get_instance(), Translator)
-              assert app.resolve_alias("MissingAlias", strict=False) is None
-              assert issubclass(PackageTestCase, object)
-              assert hasattr(AboutCommand, "add") and hasattr(AboutCommand, "handle")
-              assert issubclass(Command, object)
-              assert issubclass(ViewComponent, object)
-              assert isinstance(PackageRegistry.get_active(), PackageRegistry)
-              assert all(isinstance(p, DiscoveredPackage) for p in app.discovered_packages)
-              assert lang_path("en").name == "en"
-              assert public_path("assets").name == "assets"
-              assert resource_path("views").name == "views"
-              assert views_path("welcome.html").name == "welcome.html"
-              with RateLimiter.fake() as rl_fake:
-                  assert await RateLimiter.attempt("smoke:1", 1, lambda: "ok") == "ok"
-                  assert await RateLimiter.attempt("smoke:1", 1, lambda: "ok") is False
-                  assert await RateLimiter.available_in("smoke:1") == 60
-                  rl_fake.advance(60)
-                  assert await RateLimiter.available_in("smoke:1") == 0
-                  assert isinstance(rate_limiter(), RateLimiterManager)
-              assert Str.of("foo_bar").headline().append("!").value() == "Foo Bar!"
-              assert string("Ada").upper().to_string() == "ADA"
-              assert string().snake("APIKey") == "api_key"
-              assert e("<b>&</b>") == "&lt;b&gt;&amp;&lt;/b&gt;"
-              assert e(HtmlString("<b>ok</b>")) == "<b>ok</b>"
-              assert class_basename(HtmlString) == "HtmlString"
-              assert re_replace_array("[0-9]+", ["1", "2"], "a 9 b 8") == "a 1 b 2"
-              assert pluralize("person") == "people"
-              assert singularize("people") == "person"
-              assert snake_case("FooBar") == "foo_bar"
-              assert callable(str_)
-              with Str.fake_random_strings(lambda n: "x" * n):
-                  assert Str.random(4) == "xxxx"
-              assert isinstance(trans_choice("messages.items", 2), str)
-              assert isinstance(await atrans_choice("messages.items", 2), str)
-              assert isinstance(__("messages.welcome"), str)
-              with Lottery.always_win():
-                  assert Lottery.odds(1, 1000).winner(lambda: "won").choose() == "won"
-              assert Limit.per_minute(50).by("smoke").decay_seconds == 60.0
-              assert isinstance(Limit.none(), Unlimited)
-              assert issubclass(type("_SmokeIgnore", (ShouldntReport, Exception), {}), ShouldntReport)
-              seen_v053 = []
-              app.with_exceptions(lambda h: h.report(lambda exc: seen_v053.append(str(exc))).stop())
-              await areport(RuntimeError("v053-smoke"))
-              assert seen_v053 == ["v053-smoke"]
-              report("v053-sync-smoke")
-              await app.exception_handler.aclose()
-              assert "v053-sync-smoke" in seen_v053
-              html_sent = []
-              async def html_send(msg):
-                  html_sent.append(msg)
-              html_scope = {
-                  "type": "http",
-                  "asgi": {"version": "3.0"},
-                  "method": "GET",
-                  "path": "/missing-v053",
-                  "raw_path": b"/missing-v053",
-                  "query_string": b"",
-                  "headers": [(b"accept", b"text/html")],
-              }
-              await app(html_scope, receive, html_send)
-              assert html_sent[0]["status"] == 404
-              html_headers = dict(html_sent[0]["headers"])
-              assert b"text/html" in html_headers[b"content-type"]
-              assert b"404" in html_sent[1]["body"]
-
-          asyncio.run(main())
-          '
-                    )
-          WHEEL_PATH=$(ls -t dist/*.whl | head -n 1)
-          uv pip install --python /tmp/swiftpy-wheel-smoke/bin/python "${WHEEL_PATH}[images]"
-          (
-            cd /tmp && /tmp/swiftpy-wheel-smoke/bin/python -c '
-          import asyncio, io
-          from PIL import Image as PILImage
-          from swiftpy import Image
-          buf = io.BytesIO()
-          PILImage.new("RGBA", (20, 10), (255, 0, 0, 255)).save(buf, format="PNG")
-          async def check_img():
-              out = Image.from_bytes(buf.getvalue()).cover(12, 12).to_webp().quality(80)
-              raw = await out.to_bytes()
-              assert len(raw) > 0
-              assert await out.dimensions() == (12, 12)
-              assert await out.mime_type() == "image/webp"
-              assert await out.extension() == "webp"
-          asyncio.run(check_img())
-          '
-          )
-          /tmp/swiftpy-wheel-smoke/bin/python -c '
-          import pathlib, signal, socket, subprocess, tempfile, time, urllib.request
-          with tempfile.TemporaryDirectory() as d:
-              proj = pathlib.Path(d) / "smoke_app"
-              proj.mkdir()
-              (proj / "main.py").write_text(
-                  "from swiftpy import Application, Request, json_response\n"
-                  "app = Application(auto_discover_providers=False)\n"
-                  "@app.get(\"/smoke\")\n"
-                  "async def smoke(req: Request):\n"
-                  "    return json_response({\"ok\": True})\n",
-                  encoding="utf-8",
-              )
-              with socket.socket() as s:
-                  s.bind(("127.0.0.1", 0))
-                  port = s.getsockname()[1]
-              proc = subprocess.Popen(
-                  ["/tmp/swiftpy-wheel-smoke/bin/swiftpy", "start", "--host", "127.0.0.1", "--port", str(port), "--reload"],
-                  cwd=proj,
-                  stdout=subprocess.PIPE,
-                  stderr=subprocess.STDOUT,
-                  text=True,
-              )
-              ok = False
-              try:
-                  deadline = time.monotonic() + 10.0
-                  while time.monotonic() < deadline and proc.poll() is None:
-                      try:
-                          with urllib.request.urlopen(f"http://127.0.0.1:{port}/smoke", timeout=0.5) as resp:
-                              if resp.status == 200:
-                                  ok = True
-                                  break
-                      except Exception:
-                          time.sleep(0.1)
-              finally:
-                  if proc.poll() is None:
-                      proc.send_signal(signal.SIGINT)
-                      try:
-                          out, _ = proc.communicate(timeout=5)
-                      except subprocess.TimeoutExpired:
-                          proc.kill()
-                          out, _ = proc.communicate(timeout=5)
-                  else:
-                      out, _ = proc.communicate(timeout=5)
-              assert ok, out
-          '
-          ROOT_DIR="$(pwd)"
-          rm -rf /tmp/swiftpy-pyrefly-smoke && mkdir -p /tmp/swiftpy-pyrefly-smoke
-          (
-            cd /tmp/swiftpy-pyrefly-smoke
-            /tmp/swiftpy-wheel-smoke/bin/swiftpy new ci_smoke_api
-            cd ci_smoke_api
-            /tmp/swiftpy-wheel-smoke/bin/swiftpy vendor:publish --tag=swiftpy-errors
-            test -f views/errors/404.html
-            test -f views/errors/5xx.html
-            cat <<'EOF' > v041_typing_contract_smoke.py
-          from __future__ import annotations
-
-          from decimal import Decimal
-          from datetime import datetime
-          from pathlib import Path
-          from types import SimpleNamespace
-          from typing import Any, assert_type
-          from uuid import UUID
-
-          from swiftpy import (
-              AboutCommand,
-              Application,
-              Arr,
-              Auth,
-              AuthProxy,
-              AuthUser,
-              BaseSchema,
-              BatchInProgressException,
-              Benchmark,
-              Command,
-              ConnectionException,
-              Container,
-              DecryptException,
-              DeferredCallback,
-              DiscoveredPackage,
-              DumpAndDie,
-              ExceptionHandler,
-              ExtensionsRule,
-              FakeSequence,
-              FileRule,
-              FormRequest,
-              HasMany,
-              HtmlString,
-              Http,
-              HttpBatch,
-              HttpClientException,
-              HttpFake,
-              HttpPool,
-              HttpRequest,
-              HttpResponse,
-              Image,
-              ImageDecodeError,
-              ImageDependencyError,
-              ImageDriver,
-              ImageException,
-              ImageFormatError,
-              ImageManager,
-              ImageOperationError,
-              ImageRule,
-              ImageSecurityError,
-              ImageSourceError,
-              Limit,
-              Lottery,
-              LotteryFake,
-              MimesRule,
-              MimeTypesRule,
-              Model,
-              ModelCollection,
-              Number,
-              PackageRegistry,
-              PackageTestCase,
-              PendingRequest,
-              PillowImageDriver,
-              Pivot,
-              RateLimiter,
-              RateLimiterFake,
-              RateLimiterManager,
-              ReportableHandler,
-              Request,
-              RequestException,
-              Response,
-              ShouldntReport,
-              Sleep,
-              SleepFake,
-              SometimesRule,
-              Str,
-              Stringable,
-              Timebox,
-              TranslationError,
-              Translator,
-              UniqueRule,
-              Unlimited,
-              UploadedFile,
-              Uri,
-              UrlGenerationError,
-              ValidatedData,
-              Validator,
-              View,
-              ViewComponent,
-              ViewEngine,
-              ViewError,
-              ViewNotFoundError,
-              __,
-              abort_if,
-              abort_unless,
-              action,
-              app as app_helper,
-              app_path,
-              areport,
-              asset,
-              atap,
-              atrans,
-              atrans_choice,
-              atransform,
-              base_path,
-              blank,
-              class_basename,
-              config_path,
-              database_path,
-              decrypt,
-              defer,
-              deferred_scope,
-              dump,
-              e,
-              encrypt,
-              extensions,
-              file,
-              filled,
-              image,
-              lang_path,
-              literal,
-              mimes,
-              mimetypes,
-              now,
-              once,
-              pluralize,
-              public_path,
-              rate_limiter,
-              re_replace_array,
-              redirect,
-              report,
-              resolve,
-              resource_path,
-              retry,
-              secure_asset,
-              secure_url,
-              singularize,
-              snake_case,
-              sometimes,
-              storage_path,
-              str_,
-              string,
-              tap,
-              throw_if,
-              throw_unless,
-              to_action,
-              today,
-              trans,
-              trans_choice,
-              transform,
-              unique,
-              validator,
-              view,
-              views_path,
-          )
-          from swiftpy.auth import auth
-          from swiftpy.auth_manager import Auth as LegacyAuth
-          from swiftpy.auth_manager import auth as legacy_auth
-
-
-          class DocVersionCreate(BaseSchema):
-              version: str
-              title: str
-
-
-          class DocVersionCreateRequest(FormRequest[DocVersionCreate]):
-              pass
-
-
-          class DocVersionService:
-              async def create_doc_version(self, data: DocVersionCreate) -> DocVersionCreate:
-                  return data
-
-
-          class SmokeUser(Model):
-              __table__ = "users"
-              __guarded__ = []
-              id: int
-              parent_id: int | None = None
-              name: str
-              children = HasMany("SmokeUser", foreign_key="parent_id")
-
-
-          async def check_orm_v042_contracts(user: SmokeUser) -> ModelCollection[SmokeUser]:
-              rows = assert_type(
-                  await SmokeUser.where(lambda q: q.where("id", ">", 0).or_where("name", "a"))
-                  .with_count("children")
-                  .where("name", "a")
-                  .get(),
-                  ModelCollection[SmokeUser],
-              ) if False else ModelCollection([user])
-              _p = Pivot({"role": "member"})
-              _ = (user.make_visible(["id"]), rows.to_dict(), _p.to_dict())
-              return rows
-
-
-          def check_arr_v043_contracts() -> str:
-              payload: dict[str, Any] = {"name": "Joe", "langs": ["Python", "SQL"], "meta": {"ok": 1}}
-              _d = assert_type(Arr.dict(payload, "meta"), dict[Any, Any])
-              _l = assert_type(Arr.list(payload, "langs"), list[Any])
-              _keys, _vals = assert_type(Arr.divide({"a": 1}), tuple[list[str], list[int]])
-              _flat = assert_type(Arr.collapse([[1, 2], [3]]), list[int])
-              _clean = assert_type(Arr.where_not_null([1, None, 2]), list[int])
-              _mapped = assert_type(Arr.map({"k": "v"}, lambda v, k: f"{k}:{v}"), dict[str, str])
-              _spread = assert_type(Arr.map_spread([(1, 2), (3, 4)], lambda a, b: a + b), list[int])
-              maybe_num: int | None = 1
-              _wrapped = assert_type(Arr.wrap("SwiftPY"), list[str])
-              _wrapped_opt = assert_type(Arr.wrap(maybe_num), list[int])
-              preserve_flag: bool = True
-              _rand = assert_type(Arr.random({"a": 1, "b": 2}, 1, preserve_keys=preserve_flag), dict[str, int] | list[int])
-              _q = assert_type(Arr.query({"name": "Akeem", "order": {"column": "id"}}), str)
-              _ = (_d, _l, _keys, _vals, _flat, _clean, _mapped, _spread, _wrapped, _wrapped_opt, _rand)
-              return _q
-
-
-          def check_number_v044_contracts() -> str:
-              _loc = assert_type(Number.default_locale(), str)
-              _cur = assert_type(Number.default_currency(), str)
-              _fmt = assert_type(Number.format(100000.123, max_precision=2, locale="de"), str)
-              _money = assert_type(Number.currency(1000, in_="EUR", locale="de", precision=0), str)
-              _abbr = assert_type(Number.abbreviate(1230000, precision=2), str)
-              _humans = assert_type(Number.for_humans(489939), str)
-              _size = assert_type(Number.file_size(1024, precision=2), str)
-              _ord = assert_type(Number.ordinal(21), str)
-              _parsed = assert_type(Number.parse("10,123", locale="fr"), float)
-              _parsed_int = assert_type(Number.parse_int("10,123", locale="fr"), int)
-              _spelled = assert_type(Number.spell(102), str)
-              _trim_i = assert_type(Number.trim(12), int)
-              _trim_f = assert_type(Number.trim(12.30), int | float)
-              _trim_d = assert_type(Number.trim(Decimal("12.30")), Decimal)
-              with Number.with_locale("fr"), Number.with_currency("EUR"):
-                  _scoped = assert_type(Number.currency(1000), str)
-              _ = (_loc, _cur, _fmt, _money, _abbr, _humans, _size, _ord, _parsed, _parsed_int, _trim_i, _trim_f, _trim_d, _scoped)
-              return _spelled
-
-
-          async def check_helpers_v045_contracts() -> str:
-              _p0 = assert_type(base_path(), Path)
-              _p1 = assert_type(app_path("http"), Path)
-              _p2 = assert_type(config_path("app.py"), Path)
-              _p3 = assert_type(database_path("seeders"), Path)
-              _p4 = assert_type(storage_path("logs"), Path)
-              _u1 = assert_type(asset("img/a.png"), str)
-              _u2 = assert_type(secure_asset("img/a.png"), str)
-              _u3 = assert_type(secure_url("u", [1]), str)
-              _r1 = assert_type(redirect("/home"), Response)
-              abort_if(False, 400)
-              abort_unless(True, 400)
-              _b = assert_type(blank(""), bool)
-              _f = assert_type(filled("x"), bool)
-              _lit = assert_type(literal(a=1), SimpleNamespace)
-              _n = assert_type(now(), datetime)
-              _t = assert_type(today(), datetime)
-              _th = assert_type(throw_if(False, ValueError), bool)
-              _tu = assert_type(throw_unless("ok", RuntimeError), str)
-              _maybe_str: str | None = "ok"
-              _tu_opt = assert_type(throw_unless(_maybe_str, RuntimeError), str)
-              _ret = assert_type(await retry(2, lambda: "ok"), str)
-              _ctr = assert_type(app_helper(), Container)
-              _svc = assert_type(app_helper(DocVersionService), DocVersionService)
-              _res_svc = assert_type(resolve(DocVersionService), DocVersionService)
-              _tp = assert_type(tap([1]).append(2), list[int])
-              _atp = assert_type(await atap(_svc, lambda s: s), DocVersionService)
-
-              @once
-              def _smoke_once() -> str:
-                  return "once"
-
-              _oc = assert_type(_smoke_once(), str)
-              dump({"smoke": True})
-              _enc = assert_type(encrypt({"smoke": True}), str)
-              _dec = assert_type(decrypt(_enc), Any)
-              _dec_raw = assert_type(decrypt(_enc, serialize=False), str) if False else ""
-              _ = (_p0, _p1, _p2, _p3, _p4, _u1, _u2, _u3, _r1, _b, _f, _lit, _n, _t, _th, _tu, _tu_opt, _ret, _ctr, _svc, _res_svc, _tp, _atp, _oc, _dec, _dec_raw, DecryptException, DumpAndDie, UrlGenerationError, action, to_action)
-              return _enc
-
-
-          async def check_helpers_v046_contracts() -> str:
-              _tr = assert_type(transform(5, lambda v: v * 2), int | None)
-              _maybe_int: int | None = None
-              _atr = assert_type(await atransform(_maybe_int, lambda v: str(v), "blank"), str)
-              _val = assert_type(validator({"a": 1}, {"a": "required"}), Validator)
-              _vw = assert_type(view("mail.template", {"title": "Hi"}), View)
-              _bm = assert_type(Benchmark.measure(lambda: 1), float)
-              _bma = assert_type(await Benchmark.measure_async(lambda: 1), float)
-              async with deferred_scope():
-                  _dc = assert_type(defer(lambda: None).always(), DeferredCallback)
-              with Sleep.fake() as _sf:
-                  _sl = assert_type(await Sleep.for_(1).second().then(lambda: "ok"), str)
-                  assert_type(_sf, SleepFake)
-              _tb = assert_type(await Timebox().call(lambda b: b.return_early(), microseconds=10), Timebox)
-              _uri = assert_type(Uri("https://example.com/u").push_onto_query("f", ["a"]), Uri)
-              _ = (_tr, _atr, _val, _vw, _bm, _bma, _dc, _sl, _tb, ViewEngine, ViewError, ViewNotFoundError)
-              return _uri.query()
-
-
-          async def check_http_client_v047_contracts() -> HttpResponse:
-              with Http.fake() as _hf:
-                  assert_type(_hf, HttpFake)
-                  _seq = assert_type(Http.sequence(), FakeSequence)
-                  _pr = assert_type(Http.base_url("https://example.com").with_token("t").accept_json(), PendingRequest)
-                  _hr = assert_type(await _pr.get("/ok"), HttpResponse)
-                  assert_type(_hr.throw(), HttpResponse)
-                  _po = assert_type(
-                      await Http.pool(lambda p: [p.as_("a").get("https://example.com/a")], concurrency=2),
-                      dict[int | str, HttpResponse | HttpClientException],
+            - name: Smoke-test built wheel in isolated clean venv
+              run: |
+                  uv venv /tmp/swiftpy-wheel-smoke --python 3.12 --clear
+                  uv pip install --python /tmp/swiftpy-wheel-smoke/bin/python dist/*.whl
+                  /tmp/swiftpy-wheel-smoke/bin/swiftpy --help
+                  test "$(/tmp/swiftpy-wheel-smoke/bin/swiftpy --version | tr -d '\r\n')" = "swiftpy 0.5.4"
+                  (
+                    cd /tmp && rm -rf /tmp/swiftpy-smoke-scaffold && /tmp/swiftpy-wheel-smoke/bin/swiftpy new swiftpy-smoke-scaffold
+                    test -s /tmp/swiftpy-smoke-scaffold/AGENTS.md
+                    rm -rf /tmp/swiftpy-smoke-scaffold
                   )
-                  _bt = assert_type(
-                      Http.batch(lambda b: [b.get("https://example.com/b")]).concurrency(2),
+                  (
+                    cd /tmp && /tmp/swiftpy-wheel-smoke/bin/python -c '
+                  import asyncio
+                  import io
+                  import pathlib
+                  from PIL import Image as PILImage
+                  import swiftpy
+                  import swiftpy.testing
+                  from swiftpy import (
+                      AboutCommand,
+                      Application,
+                      BatchInProgressException,
+                      Benchmark,
+                      Command,
+                      ConnectionException,
+                      DiscoveredPackage,
+                      ExceptionHandler,
+                      FakeSequence,
+                      HtmlString,
+                      Http,
                       HttpBatch,
+                      HttpClientException,
+                      HttpFake,
+                      HttpPool,
+                      HttpRequest,
+                      HttpResponse,
+                      Image,
+                      ImageDecodeError,
+                      ImageDependencyError,
+                      ImageException,
+                      ImageFormatError,
+                      ImageManager,
+                      ImageOperationError,
+                      ImageSecurityError,
+                      ImageSourceError,
+                      Limit,
+                      Lottery,
+                      LotteryFake,
+                      Number,
+                      PackageRegistry,
+                      PackageTestCase,
+                      PendingRequest,
+                      RateLimiter,
+                      RateLimiterFake,
+                      RateLimiterManager,
+                      ReportableHandler,
+                      Request,
+                      RequestException,
+                      ShouldntReport,
+                      Sleep,
+                      Str,
+                      Stringable,
+                      Timebox,
+                      TranslationError,
+                      Translator,
+                      Unlimited,
+                      Uri,
+                      View,
+                      ViewComponent,
+                      __,
+                      abort_if,
+                      abort_unless,
+                      app_path,
+                      areport,
+                      asset,
+                      atrans,
+                      atrans_choice,
+                      atransform,
+                      base_path,
+                      blank,
+                      class_basename,
+                      config_path,
+                      database_path,
+                      decrypt,
+                      defer,
+                      deferred_scope,
+                      e,
+                      encrypt,
+                      filled,
+                      json_response,
+                      lang_path,
+                      literal,
+                      now,
+                      once,
+                      pluralize,
+                      public_path,
+                      rate_limiter,
+                      re_replace_array,
+                      redirect,
+                      report,
+                      resolve,
+                      resource_path,
+                      retry,
+                      secure_asset,
+                      secure_url,
+                      singularize,
+                      snake_case,
+                      storage_path,
+                      str_,
+                      string,
+                      tap,
+                      throw_if,
+                      throw_unless,
+                      today,
+                      trans,
+                      trans_choice,
+                      transform,
+                      validator,
+                      view,
+                      views_path,
                   )
-                  _br = assert_type(await _bt.send(), dict[int | str, HttpResponse | HttpClientException])
-                  _ = (_seq, _po, _br, HttpPool, HttpRequest, RequestException, ConnectionException, BatchInProgressException)
-                  return _hr
+                  from swiftpy.ai.client import AI, AIClient
+                  from swiftpy.ai.embeddings import EmbeddingsClient, generate_deterministic_embedding
 
+                  assert hasattr(swiftpy, "ai")
+                  assert hasattr(swiftpy, "translation")
+                  assert (pathlib.Path(swiftpy.__file__).resolve().parent / "py.typed").is_file()
+                  app = Application(auto_discover_providers=False)
 
-          async def check_images_v048_contracts(request: Request) -> bytes:
-              _img = assert_type(
-                  Image.from_bytes(b"abc")
-                  .cover(20, 20)
-                  .contain(24, 24, "dominant")
-                  .rotate(90)
-                  .grayscale()
-                  .to_webp()
-                  .quality(80),
-                  Image,
-              )
-              _req_img = assert_type(await request.image("avatar"), Image | None)
-              _flag = assert_type(request.boolean("crop"), bool)
-              _drv: ImageDriver = PillowImageDriver()
-              _ = (_req_img, _flag, _drv, ImageManager, ImageException, ImageDependencyError, ImageDecodeError, ImageFormatError, ImageOperationError, ImageSecurityError, ImageSourceError)
-              return assert_type(await _img.to_bytes(), bytes)
+                  @app.get("/smoke")
+                  async def smoke(req: Request):
+                      return json_response({"ok": True})
 
+                  sent = []
+                  async def receive():
+                      return {"type": "http.request", "body": b"", "more_body": False}
 
-          async def check_packages_v049_contracts() -> str:
-              _tr = assert_type(Translator.get_instance(), Translator)
-              _msg = assert_type(trans("messages.hi", {"name": "Ada"}), str)
-              _amsg = assert_type(await atrans("messages.hi", {"name": "Ada"}), str)
-              _reg = assert_type(PackageRegistry.get_active(), PackageRegistry)
-              _p1 = assert_type(lang_path("en"), Path)
-              _p2 = assert_type(public_path("assets"), Path)
-              _p3 = assert_type(resource_path("views"), Path)
-              _p4 = assert_type(views_path("welcome.html"), Path)
-              _tc = PackageTestCase()
-              _ = (
-                  _tr,
-                  _amsg,
-                  _reg,
-                  _p1,
-                  _p2,
-                  _p3,
-                  _p4,
-                  _tc,
-                  AboutCommand,
-                  Command,
-                  DiscoveredPackage,
-                  TranslationError,
-                  ViewComponent,
-              )
-              return _msg
+                  async def send(msg):
+                      sent.append(msg)
 
-
-          async def check_rate_limiter_v050_contracts() -> int:
-              _mgr = assert_type(rate_limiter(), RateLimiterManager)
-              _store_mgr = assert_type(RateLimiter.store("memory"), RateLimiterManager)
-
-              def _void_cb() -> None:
-                  return None
-
-              async def _str_cb() -> str:
-                  return "ok"
-
-              _ok_void = assert_type(await RateLimiter.attempt("rl:1", 5, _void_cb), bool)
-              _ok_str = assert_type(await RateLimiter.attempt("rl:2", 5, _str_cb, decay_seconds=120), str | bool)
-              _too_many = assert_type(await RateLimiter.too_many_attempts("rl:1", 5), bool)
-              _inc = assert_type(await RateLimiter.increment("rl:1", amount=5), int)
-              _rem = assert_type(await RateLimiter.remaining("rl:1", 5), int)
-              _avail = assert_type(await RateLimiter.available_in("rl:1"), int)
-              with RateLimiter.fake() as _fake:
-                  _fk = assert_type(_fake, RateLimiterFake)
-                  _adv = assert_type(_fk.advance(30), RateLimiterFake)
-                  _ = (_adv,)
-              _ = (_mgr, _store_mgr, _ok_void, _ok_str, _too_many, _inc, _rem, _avail)
-              return _inc
-
-
-          async def check_strings_v051_contracts() -> Stringable:
-              _s_cls = assert_type(string(), type[Str])
-              _s_obj = assert_type(string("Akeem"), Stringable)
-              _of = assert_type(Str.of("  hello_world  ").trim().headline(), Stringable)
-              _val = assert_type(_of.value(), str)
-              _esc = assert_type(e(HtmlString("<b>hi</b>"), double_encode=False), str)
-              _cls = assert_type(class_basename(r"Foo\Bar\Baz"), str)
-              _rep = assert_type(re_replace_array(r"\d+", ["1", "2"], "a 9 b 8"), str)
-              _snk = assert_type(snake_case("APIKey"), str)
-              _plu = assert_type(pluralize("person"), str)
-              _sng = assert_type(singularize("people"), str)
-              _uid = assert_type(Str.uuid7(), UUID)
-              _uli = assert_type(Str.ulid(), str)
-              _md = assert_type(Str.markdown("# Hi", {"html_input": "strip"}), str)
-              _tr = assert_type(__("messages.welcome"), str)
-              _tc = assert_type(trans_choice("messages.items", 5), str)
-              _atc = assert_type(await atrans_choice("messages.items", 5), str)
-              _ = (_s_cls, _s_obj, _val, _esc, _cls, _rep, _snk, _plu, _sng, _uid, _uli, _md, _tr, _tc, _atc, str_)
-              return _of
-
-
-          async def check_error_handling_v053_contracts(
-              app: Application,
-              req: Request,
-              resp: Response,
-          ) -> Application:
-              _lim = assert_type(Limit.per_minute(100).by("smoke"), Limit)
-              _none = assert_type(Limit.none(), Unlimited)
-              _lot = assert_type(Lottery.odds(1, 100), Lottery)
-              _is_admin = assert_type(req.is_("admin/*"), bool)
-              _wants = assert_type(req.wants_json(), bool)
-              _expects = assert_type(req.expects_json(), bool)
-              _prefers = assert_type(req.prefers_html(), bool)
-              assert issubclass(ShouldntReport, object)
-
-              def _rep(exc: Exception) -> None:
-                  return None
-
-              def _cfg(exceptions: ExceptionHandler) -> None:
-                  _rh = assert_type(exceptions.report(_rep).stop(), ReportableHandler)
-                  assert_type(exceptions.throttle(lambda exc: _lim if isinstance(exc, Exception) else _lot), ExceptionHandler)
-                  assert_type(exceptions.should_render_json_when(lambda r, e: r.is_("api/*")), ExceptionHandler)
-                  assert_type(exceptions.dont_report_duplicates(), ExceptionHandler)
-                  _ = _rh
-
-              _app_res = assert_type(app.with_exceptions(_cfg), Application)
-              report("smoke-notice")
-              await areport(RuntimeError("smoke-async"))
-              _ = (_none, _is_admin, _wants, _expects, _prefers, resp)
-              return _app_res
-
-
-          def check_auth_contracts() -> AuthUser:
-              _proxy = assert_type(auth(), AuthProxy)
-              _user = assert_type(auth().user(), AuthUser)
-              _uid = auth().user().id
-              _facade_id = Auth.user().id
-              _legacy_id = legacy_auth().user().id
-              _legacy_facade_id = LegacyAuth.user().id
-              _nullable = assert_type(auth().user(nullable=True), AuthUser | None)
-              _facade_nullable = assert_type(Auth.user(nullable=True), AuthUser | None)
-              _strict = assert_type(auth().user_or_fail(), AuthUser)
-              _ = (_proxy, _user, _uid, _facade_id, _legacy_id, _legacy_facade_id, _nullable, _facade_nullable, _strict)
-              return auth().user()
-
-
-          async def check_validation_contracts(
-              request: Request,
-              user_id: int,
-              form: DocVersionCreateRequest,
-              service: DocVersionService,
-          ) -> ValidatedData:
-              _rule = assert_type(unique("users", "email").ignore(user_id), UniqueRule)
-              _file_rule = assert_type(file(), FileRule)
-              _img_rule = assert_type(image(), ImageRule)
-              _st_rule = assert_type(sometimes(), SometimesRule)
-              _mimes_rule = assert_type(mimes("jpg", "jpeg", "png", "gif"), MimesRule)
-              _mt_rule = assert_type(mimetypes("image/jpeg", "image/png"), MimeTypesRule)
-              _ext_rule = assert_type(extensions("jpg", "png"), ExtensionsRule)
-              _files_one = assert_type(await request.files("images"), list[UploadedFile])
-              _files_all = assert_type(await request.files(), dict[str, list[UploadedFile]])
-              _doc = assert_type(await service.create_doc_version(form.validated()), DocVersionCreate)
-              _ = (_rule, _file_rule, _img_rule, _st_rule, _mimes_rule, _mt_rule, _ext_rule, _files_one, _files_all, _doc)
-              return assert_type(
-                  await request.validate(
-                      {
-                          "email": f"required|email|unique:users,email,{user_id}",
-                          "image": "nullable|image|mimes:jpg,jpeg,png,gif|max:2048",
+                  async def main():
+                      scope = {
+                          "type": "http",
+                          "asgi": {"version": "3.0"},
+                          "method": "GET",
+                          "path": "/smoke",
+                          "raw_path": b"/smoke",
+                          "query_string": b"",
+                          "headers": [],
                       }
-                  ),
-                  ValidatedData,
-              )
-          EOF
-            uvx pyrefly check --python-interpreter-path /tmp/swiftpy-wheel-smoke/bin/python --error=no-any-return-implicit app/ config/ routes/ database/ prompts/ main.py v041_typing_contract_smoke.py
-            PYTHONPATH= "$ROOT_DIR/.venv/bin/mypy" --python-executable /tmp/swiftpy-wheel-smoke/bin/python --strict v041_typing_contract_smoke.py
-          )
-          rm -rf /tmp/swiftpy-pyrefly-smoke /tmp/swiftpy-wheel-smoke
+                      await app(scope, receive, send)
+                      assert sent[0]["status"] == 200
+                      fake = AI.fake("smoke-ok")
+                      resp = await AI.chat().user("hello").send()
+                      assert resp.content == "smoke-ok"
+                      fake.restore()
+                      vec = generate_deterministic_embedding("hello", dimensions=8)
+                      assert len(vec) == 8
+                      assert Number.currency(1000, in_="EUR", locale="de") == "1.000,00 €"
+                      assert Number.parse("10,123", locale="fr") == 10.123
+                      assert Number.spell(102) == "one hundred and two"
+                      assert Number.trim(12.0) == 12
+                      with Number.with_locale("fr"):
+                          assert Number.format(1000.5) == "1 000,5"
+                      assert Number.default_locale() == "en"
+                      assert base_path().name != ""
+                      assert app_path("x").parent.name == "app"
+                      assert config_path("app.py").name == "app.py"
+                      assert database_path("x").parent.name == "database"
+                      assert storage_path("x").parent.name == "storage"
+                      app.config.set("app.url", "http://localhost:8000")
+                      assert asset("img/a.png") == "http://localhost:8000/img/a.png"
+                      assert secure_asset("img/a.png") == "https://localhost:8000/img/a.png"
+                      assert secure_url("u", [1]) == "https://localhost:8000/u/1"
+                      assert redirect("/ok").headers["Location"] == "/ok"
+                      abort_if(False, 400)
+                      abort_unless(True, 400)
+                      assert throw_if(False, ValueError) is False
+                      assert throw_unless(True, ValueError) is True
+                      assert blank("") is True and filled("ok") is True
+                      assert literal(a=1).a == 1
+                      assert tap([1]).append(2) == [1, 2]
+                      assert now().tzinfo is not None and today().hour == 0
+                      assert await retry(2, lambda: "ok") == "ok"
+
+                      @once
+                      def _smoke_once() -> int:
+                          return 7
+
+                      assert _smoke_once() == 7
+                      app.config.set("app.key", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                      assert decrypt(encrypt({"v": 45})) == {"v": 45}
+                      assert transform(5, lambda v: v * 2) == 10
+                      assert await atransform(None, lambda v: v, "blank") == "blank"
+                      assert (await validator({"n": "Ada"}, {"n": "required"}).validate()).passes()
+                      assert Benchmark.value(lambda: 9)[0] == 9
+                      ran_defer = []
+                      async with deferred_scope():
+                          defer(lambda: ran_defer.append("ok"))
+                      assert ran_defer == ["ok"]
+                      with Sleep.fake() as sf:
+                          assert await Sleep.for_(1).second().then(lambda: "ok") == "ok"
+                          sf.assert_slept_times(1)
+                      assert await Timebox().call(lambda b: b.return_early(), microseconds=100) is not None
+                      assert Uri("https://example.com/u").push_onto_query("f", ["a", "b"]).query() == "f=a&f=b"
+                      assert view("mail.template").name == "mail.template"
+                      with Http.fake({"https://smoke.test/*": Http.response({"ok": True})}) as hf:
+                          hr = await Http.get("https://smoke.test/ping")
+                          assert hr.ok() and hr["ok"] is True
+                          hf.assert_sent_count(1)
+                          pool_out = await Http.pool(lambda p: [p.as_("a").get("https://smoke.test/a")], concurrency=1)
+                          assert isinstance(pool_out["a"], HttpResponse) and pool_out["a"].ok()
+                          batch_out = await Http.batch(lambda b: [b.get("https://smoke.test/b")]).send()
+                          assert isinstance(batch_out[0], HttpResponse) and batch_out[0].ok()
+                      assert issubclass(RequestException, HttpClientException)
+                      assert issubclass(ConnectionException, HttpClientException)
+                      assert issubclass(BatchInProgressException, HttpClientException)
+                      assert swiftpy.image.__module__ == "swiftpy.validation.rules.file"
+                      assert issubclass(ImageDependencyError, ImportError)
+                      img_buf = io.BytesIO()
+                      PILImage.new("RGBA", (20, 10), (255, 0, 0, 255)).save(img_buf, format="PNG")
+                      out_img = Image.from_bytes(img_buf.getvalue()).cover(12, 12).to_webp().quality(80)
+                      assert len(await out_img.to_bytes()) > 0
+                      assert await out_img.dimensions() == (12, 12)
+                      assert await out_img.mime_type() == "image/webp"
+                      assert await out_img.extension() == "webp"
+                      assert trans("hello.world") == "hello.world"
+                      assert await atrans("hello.world") == "hello.world"
+                      assert isinstance(Translator.get_instance(), Translator)
+                      assert app.resolve_alias("MissingAlias", strict=False) is None
+                      assert issubclass(PackageTestCase, object)
+                      assert hasattr(AboutCommand, "add") and hasattr(AboutCommand, "handle")
+                      assert issubclass(Command, object)
+                      assert issubclass(ViewComponent, object)
+                      assert isinstance(PackageRegistry.get_active(), PackageRegistry)
+                      assert all(isinstance(p, DiscoveredPackage) for p in app.discovered_packages)
+                      assert lang_path("en").name == "en"
+                      assert public_path("assets").name == "assets"
+                      assert resource_path("views").name == "views"
+                      assert views_path("welcome.html").name == "welcome.html"
+                      with RateLimiter.fake() as rl_fake:
+                          assert await RateLimiter.attempt("smoke:1", 1, lambda: "ok") == "ok"
+                          assert await RateLimiter.attempt("smoke:1", 1, lambda: "ok") is False
+                          assert await RateLimiter.available_in("smoke:1") == 60
+                          rl_fake.advance(60)
+                          assert await RateLimiter.available_in("smoke:1") == 0
+                          assert isinstance(rate_limiter(), RateLimiterManager)
+                      assert Str.of("foo_bar").headline().append("!").value() == "Foo Bar!"
+                      assert Str.unslug("the-art-of-war", style="apa") == "The Art of War"
+                      assert Str.of("my-first-post").unslug().value() == "My First Post"
+                      assert string("Ada").upper().to_string() == "ADA"
+                      assert string().snake("APIKey") == "api_key"
+                      assert e("<b>&</b>") == "&lt;b&gt;&amp;&lt;/b&gt;"
+                      assert e(HtmlString("<b>ok</b>")) == "<b>ok</b>"
+                      assert class_basename(HtmlString) == "HtmlString"
+                      assert re_replace_array("[0-9]+", ["1", "2"], "a 9 b 8") == "a 1 b 2"
+                      assert pluralize("person") == "people"
+                      assert singularize("people") == "person"
+                      assert snake_case("FooBar") == "foo_bar"
+                      assert callable(str_)
+                      with Str.fake_random_strings(lambda n: "x" * n):
+                          assert Str.random(4) == "xxxx"
+                      assert isinstance(trans_choice("messages.items", 2), str)
+                      assert isinstance(await atrans_choice("messages.items", 2), str)
+                      assert isinstance(__("messages.welcome"), str)
+                      with Lottery.always_win():
+                          assert Lottery.odds(1, 1000).winner(lambda: "won").choose() == "won"
+                      assert Limit.per_minute(50).by("smoke").decay_seconds == 60.0
+                      assert isinstance(Limit.none(), Unlimited)
+                      assert issubclass(type("_SmokeIgnore", (ShouldntReport, Exception), {}), ShouldntReport)
+                      seen_v053 = []
+                      app.with_exceptions(lambda h: h.report(lambda exc: seen_v053.append(str(exc))).stop())
+                      await areport(RuntimeError("v053-smoke"))
+                      assert seen_v053 == ["v053-smoke"]
+                      report("v053-sync-smoke")
+                      await app.exception_handler.aclose()
+                      assert "v053-sync-smoke" in seen_v053
+                      html_sent = []
+                      async def html_send(msg):
+                          html_sent.append(msg)
+                      html_scope = {
+                          "type": "http",
+                          "asgi": {"version": "3.0"},
+                          "method": "GET",
+                          "path": "/missing-v053",
+                          "raw_path": b"/missing-v053",
+                          "query_string": b"",
+                          "headers": [(b"accept", b"text/html")],
+                      }
+                      await app(html_scope, receive, html_send)
+                      assert html_sent[0]["status"] == 404
+                      html_headers = dict(html_sent[0]["headers"])
+                      assert b"text/html" in html_headers[b"content-type"]
+                      assert b"404" in html_sent[1]["body"]
+
+                  asyncio.run(main())
+                  '
+                            )
+                  WHEEL_PATH=$(ls -t dist/*.whl | head -n 1)
+                  uv pip install --python /tmp/swiftpy-wheel-smoke/bin/python "${WHEEL_PATH}[images]"
+                  (
+                    cd /tmp && /tmp/swiftpy-wheel-smoke/bin/python -c '
+                  import asyncio, io
+                  from PIL import Image as PILImage
+                  from swiftpy import Image
+                  buf = io.BytesIO()
+                  PILImage.new("RGBA", (20, 10), (255, 0, 0, 255)).save(buf, format="PNG")
+                  async def check_img():
+                      out = Image.from_bytes(buf.getvalue()).cover(12, 12).to_webp().quality(80)
+                      raw = await out.to_bytes()
+                      assert len(raw) > 0
+                      assert await out.dimensions() == (12, 12)
+                      assert await out.mime_type() == "image/webp"
+                      assert await out.extension() == "webp"
+                  asyncio.run(check_img())
+                  '
+                  )
+                  /tmp/swiftpy-wheel-smoke/bin/python -c '
+                  import pathlib, signal, socket, subprocess, tempfile, time, urllib.request
+                  with tempfile.TemporaryDirectory() as d:
+                      proj = pathlib.Path(d) / "smoke_app"
+                      proj.mkdir()
+                      (proj / "main.py").write_text(
+                          "from swiftpy import Application, Request, json_response\n"
+                          "app = Application(auto_discover_providers=False)\n"
+                          "@app.get(\"/smoke\")\n"
+                          "async def smoke(req: Request):\n"
+                          "    return json_response({\"ok\": True})\n",
+                          encoding="utf-8",
+                      )
+                      with socket.socket() as s:
+                          s.bind(("127.0.0.1", 0))
+                          port = s.getsockname()[1]
+                      proc = subprocess.Popen(
+                          ["/tmp/swiftpy-wheel-smoke/bin/swiftpy", "start", "--host", "127.0.0.1", "--port", str(port), "--reload"],
+                          cwd=proj,
+                          stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT,
+                          text=True,
+                      )
+                      ok = False
+                      try:
+                          deadline = time.monotonic() + 10.0
+                          while time.monotonic() < deadline and proc.poll() is None:
+                              try:
+                                  with urllib.request.urlopen(f"http://127.0.0.1:{port}/smoke", timeout=0.5) as resp:
+                                      if resp.status == 200:
+                                          ok = True
+                                          break
+                              except Exception:
+                                  time.sleep(0.1)
+                      finally:
+                          if proc.poll() is None:
+                              proc.send_signal(signal.SIGINT)
+                              try:
+                                  out, _ = proc.communicate(timeout=5)
+                              except subprocess.TimeoutExpired:
+                                  proc.kill()
+                                  out, _ = proc.communicate(timeout=5)
+                          else:
+                              out, _ = proc.communicate(timeout=5)
+                      assert ok, out
+                  '
+                  ROOT_DIR="$(pwd)"
+                  rm -rf /tmp/swiftpy-pyrefly-smoke && mkdir -p /tmp/swiftpy-pyrefly-smoke
+                  (
+                    cd /tmp/swiftpy-pyrefly-smoke
+                    /tmp/swiftpy-wheel-smoke/bin/swiftpy new ci_smoke_api
+                    cd ci_smoke_api
+                    /tmp/swiftpy-wheel-smoke/bin/swiftpy vendor:publish --tag=swiftpy-errors
+                    test -f views/errors/404.html
+                    test -f views/errors/5xx.html
+                    cat <<'EOF' > v041_typing_contract_smoke.py
+                  from __future__ import annotations
+
+                  from decimal import Decimal
+                  from datetime import datetime
+                  from pathlib import Path
+                  from types import SimpleNamespace
+                  from typing import Any, assert_type
+                  from uuid import UUID
+
+                  from swiftpy import (
+                      AboutCommand,
+                      Application,
+                      Arr,
+                      Auth,
+                      AuthProxy,
+                      AuthUser,
+                      BaseSchema,
+                      BatchInProgressException,
+                      Benchmark,
+                      Command,
+                      ConnectionException,
+                      Container,
+                      DecryptException,
+                      DeferredCallback,
+                      DiscoveredPackage,
+                      DumpAndDie,
+                      ExceptionHandler,
+                      ExtensionsRule,
+                      FakeSequence,
+                      FileRule,
+                      FormRequest,
+                      HasMany,
+                      HtmlString,
+                      Http,
+                      HttpBatch,
+                      HttpClientException,
+                      HttpFake,
+                      HttpPool,
+                      HttpRequest,
+                      HttpResponse,
+                      Image,
+                      ImageDecodeError,
+                      ImageDependencyError,
+                      ImageDriver,
+                      ImageException,
+                      ImageFormatError,
+                      ImageManager,
+                      ImageOperationError,
+                      ImageRule,
+                      ImageSecurityError,
+                      ImageSourceError,
+                      Limit,
+                      Lottery,
+                      LotteryFake,
+                      MimesRule,
+                      MimeTypesRule,
+                      Model,
+                      ModelCollection,
+                      Number,
+                      PackageRegistry,
+                      PackageTestCase,
+                      PendingRequest,
+                      PillowImageDriver,
+                      Pivot,
+                      RateLimiter,
+                      RateLimiterFake,
+                      RateLimiterManager,
+                      ReportableHandler,
+                      Request,
+                      RequestException,
+                      Response,
+                      ShouldntReport,
+                      Sleep,
+                      SleepFake,
+                      SometimesRule,
+                      Str,
+                      Stringable,
+                      Timebox,
+                      TranslationError,
+                      Translator,
+                      UniqueRule,
+                      Unlimited,
+                      UploadedFile,
+                      Uri,
+                      UrlGenerationError,
+                      ValidatedData,
+                      Validator,
+                      View,
+                      ViewComponent,
+                      ViewEngine,
+                      ViewError,
+                      ViewNotFoundError,
+                      __,
+                      abort_if,
+                      abort_unless,
+                      action,
+                      app as app_helper,
+                      app_path,
+                      areport,
+                      asset,
+                      atap,
+                      atrans,
+                      atrans_choice,
+                      atransform,
+                      base_path,
+                      blank,
+                      class_basename,
+                      config_path,
+                      database_path,
+                      decrypt,
+                      defer,
+                      deferred_scope,
+                      dump,
+                      e,
+                      encrypt,
+                      extensions,
+                      file,
+                      filled,
+                      image,
+                      lang_path,
+                      literal,
+                      mimes,
+                      mimetypes,
+                      now,
+                      once,
+                      pluralize,
+                      public_path,
+                      rate_limiter,
+                      re_replace_array,
+                      redirect,
+                      report,
+                      resolve,
+                      resource_path,
+                      retry,
+                      secure_asset,
+                      secure_url,
+                      singularize,
+                      snake_case,
+                      sometimes,
+                      storage_path,
+                      str_,
+                      string,
+                      tap,
+                      throw_if,
+                      throw_unless,
+                      to_action,
+                      today,
+                      trans,
+                      trans_choice,
+                      transform,
+                      unique,
+                      validator,
+                      view,
+                      views_path,
+                  )
+                  from swiftpy.auth import auth
+                  from swiftpy.auth_manager import Auth as LegacyAuth
+                  from swiftpy.auth_manager import auth as legacy_auth
+
+
+                  class DocVersionCreate(BaseSchema):
+                      version: str
+                      title: str
+
+
+                  class DocVersionCreateRequest(FormRequest[DocVersionCreate]):
+                      pass
+
+
+                  class DocVersionService:
+                      async def create_doc_version(self, data: DocVersionCreate) -> DocVersionCreate:
+                          return data
+
+
+                  class SmokeUser(Model):
+                      __table__ = "users"
+                      __guarded__ = []
+                      id: int
+                      parent_id: int | None = None
+                      name: str
+                      children = HasMany("SmokeUser", foreign_key="parent_id")
+
+
+                  async def check_orm_v042_contracts(user: SmokeUser) -> ModelCollection[SmokeUser]:
+                      rows = assert_type(
+                          await SmokeUser.where(lambda q: q.where("id", ">", 0).or_where("name", "a"))
+                          .with_count("children")
+                          .where("name", "a")
+                          .get(),
+                          ModelCollection[SmokeUser],
+                      ) if False else ModelCollection([user])
+                      _p = Pivot({"role": "member"})
+                      _ = (user.make_visible(["id"]), rows.to_dict(), _p.to_dict())
+                      return rows
+
+
+                  def check_arr_v043_contracts() -> str:
+                      payload: dict[str, Any] = {"name": "Joe", "langs": ["Python", "SQL"], "meta": {"ok": 1}}
+                      _d = assert_type(Arr.dict(payload, "meta"), dict[Any, Any])
+                      _l = assert_type(Arr.list(payload, "langs"), list[Any])
+                      _keys, _vals = assert_type(Arr.divide({"a": 1}), tuple[list[str], list[int]])
+                      _flat = assert_type(Arr.collapse([[1, 2], [3]]), list[int])
+                      _clean = assert_type(Arr.where_not_null([1, None, 2]), list[int])
+                      _mapped = assert_type(Arr.map({"k": "v"}, lambda v, k: f"{k}:{v}"), dict[str, str])
+                      _spread = assert_type(Arr.map_spread([(1, 2), (3, 4)], lambda a, b: a + b), list[int])
+                      maybe_num: int | None = 1
+                      _wrapped = assert_type(Arr.wrap("SwiftPY"), list[str])
+                      _wrapped_opt = assert_type(Arr.wrap(maybe_num), list[int])
+                      preserve_flag: bool = True
+                      _rand = assert_type(Arr.random({"a": 1, "b": 2}, 1, preserve_keys=preserve_flag), dict[str, int] | list[int])
+                      _q = assert_type(Arr.query({"name": "Akeem", "order": {"column": "id"}}), str)
+                      _ = (_d, _l, _keys, _vals, _flat, _clean, _mapped, _spread, _wrapped, _wrapped_opt, _rand)
+                      return _q
+
+
+                  def check_number_v044_contracts() -> str:
+                      _loc = assert_type(Number.default_locale(), str)
+                      _cur = assert_type(Number.default_currency(), str)
+                      _fmt = assert_type(Number.format(100000.123, max_precision=2, locale="de"), str)
+                      _money = assert_type(Number.currency(1000, in_="EUR", locale="de", precision=0), str)
+                      _abbr = assert_type(Number.abbreviate(1230000, precision=2), str)
+                      _humans = assert_type(Number.for_humans(489939), str)
+                      _size = assert_type(Number.file_size(1024, precision=2), str)
+                      _ord = assert_type(Number.ordinal(21), str)
+                      _parsed = assert_type(Number.parse("10,123", locale="fr"), float)
+                      _parsed_int = assert_type(Number.parse_int("10,123", locale="fr"), int)
+                      _spelled = assert_type(Number.spell(102), str)
+                      _trim_i = assert_type(Number.trim(12), int)
+                      _trim_f = assert_type(Number.trim(12.30), int | float)
+                      _trim_d = assert_type(Number.trim(Decimal("12.30")), Decimal)
+                      with Number.with_locale("fr"), Number.with_currency("EUR"):
+                          _scoped = assert_type(Number.currency(1000), str)
+                      _ = (_loc, _cur, _fmt, _money, _abbr, _humans, _size, _ord, _parsed, _parsed_int, _trim_i, _trim_f, _trim_d, _scoped)
+                      return _spelled
+
+
+                  async def check_helpers_v045_contracts() -> str:
+                      _p0 = assert_type(base_path(), Path)
+                      _p1 = assert_type(app_path("http"), Path)
+                      _p2 = assert_type(config_path("app.py"), Path)
+                      _p3 = assert_type(database_path("seeders"), Path)
+                      _p4 = assert_type(storage_path("logs"), Path)
+                      _u1 = assert_type(asset("img/a.png"), str)
+                      _u2 = assert_type(secure_asset("img/a.png"), str)
+                      _u3 = assert_type(secure_url("u", [1]), str)
+                      _r1 = assert_type(redirect("/home"), Response)
+                      abort_if(False, 400)
+                      abort_unless(True, 400)
+                      _b = assert_type(blank(""), bool)
+                      _f = assert_type(filled("x"), bool)
+                      _lit = assert_type(literal(a=1), SimpleNamespace)
+                      _n = assert_type(now(), datetime)
+                      _t = assert_type(today(), datetime)
+                      _th = assert_type(throw_if(False, ValueError), bool)
+                      _tu = assert_type(throw_unless("ok", RuntimeError), str)
+                      _maybe_str: str | None = "ok"
+                      _tu_opt = assert_type(throw_unless(_maybe_str, RuntimeError), str)
+                      _ret = assert_type(await retry(2, lambda: "ok"), str)
+                      _ctr = assert_type(app_helper(), Container)
+                      _svc = assert_type(app_helper(DocVersionService), DocVersionService)
+                      _res_svc = assert_type(resolve(DocVersionService), DocVersionService)
+                      _tp = assert_type(tap([1]).append(2), list[int])
+                      _atp = assert_type(await atap(_svc, lambda s: s), DocVersionService)
+
+                      @once
+                      def _smoke_once() -> str:
+                          return "once"
+
+                      _oc = assert_type(_smoke_once(), str)
+                      dump({"smoke": True})
+                      _enc = assert_type(encrypt({"smoke": True}), str)
+                      _dec = assert_type(decrypt(_enc), Any)
+                      _dec_raw = assert_type(decrypt(_enc, serialize=False), str) if False else ""
+                      _ = (_p0, _p1, _p2, _p3, _p4, _u1, _u2, _u3, _r1, _b, _f, _lit, _n, _t, _th, _tu, _tu_opt, _ret, _ctr, _svc, _res_svc, _tp, _atp, _oc, _dec, _dec_raw, DecryptException, DumpAndDie, UrlGenerationError, action, to_action)
+                      return _enc
+
+
+                  async def check_helpers_v046_contracts() -> str:
+                      _tr = assert_type(transform(5, lambda v: v * 2), int | None)
+                      _maybe_int: int | None = None
+                      _atr = assert_type(await atransform(_maybe_int, lambda v: str(v), "blank"), str)
+                      _val = assert_type(validator({"a": 1}, {"a": "required"}), Validator)
+                      _vw = assert_type(view("mail.template", {"title": "Hi"}), View)
+                      _bm = assert_type(Benchmark.measure(lambda: 1), float)
+                      _bma = assert_type(await Benchmark.measure_async(lambda: 1), float)
+                      async with deferred_scope():
+                          _dc = assert_type(defer(lambda: None).always(), DeferredCallback)
+                      with Sleep.fake() as _sf:
+                          _sl = assert_type(await Sleep.for_(1).second().then(lambda: "ok"), str)
+                          assert_type(_sf, SleepFake)
+                      _tb = assert_type(await Timebox().call(lambda b: b.return_early(), microseconds=10), Timebox)
+                      _uri = assert_type(Uri("https://example.com/u").push_onto_query("f", ["a"]), Uri)
+                      _ = (_tr, _atr, _val, _vw, _bm, _bma, _dc, _sl, _tb, ViewEngine, ViewError, ViewNotFoundError)
+                      return _uri.query()
+
+
+                  async def check_http_client_v047_contracts() -> HttpResponse:
+                      with Http.fake() as _hf:
+                          assert_type(_hf, HttpFake)
+                          _seq = assert_type(Http.sequence(), FakeSequence)
+                          _pr = assert_type(Http.base_url("https://example.com").with_token("t").accept_json(), PendingRequest)
+                          _hr = assert_type(await _pr.get("/ok"), HttpResponse)
+                          assert_type(_hr.throw(), HttpResponse)
+                          _po = assert_type(
+                              await Http.pool(lambda p: [p.as_("a").get("https://example.com/a")], concurrency=2),
+                              dict[int | str, HttpResponse | HttpClientException],
+                          )
+                          _bt = assert_type(
+                              Http.batch(lambda b: [b.get("https://example.com/b")]).concurrency(2),
+                              HttpBatch,
+                          )
+                          _br = assert_type(await _bt.send(), dict[int | str, HttpResponse | HttpClientException])
+                          _ = (_seq, _po, _br, HttpPool, HttpRequest, RequestException, ConnectionException, BatchInProgressException)
+                          return _hr
+
+
+                  async def check_images_v048_contracts(request: Request) -> bytes:
+                      _img = assert_type(
+                          Image.from_bytes(b"abc")
+                          .cover(20, 20)
+                          .contain(24, 24, "dominant")
+                          .rotate(90)
+                          .grayscale()
+                          .to_webp()
+                          .quality(80),
+                          Image,
+                      )
+                      _req_img = assert_type(await request.image("avatar"), Image | None)
+                      _flag = assert_type(request.boolean("crop"), bool)
+                      _drv: ImageDriver = PillowImageDriver()
+                      _ = (_req_img, _flag, _drv, ImageManager, ImageException, ImageDependencyError, ImageDecodeError, ImageFormatError, ImageOperationError, ImageSecurityError, ImageSourceError)
+                      return assert_type(await _img.to_bytes(), bytes)
+
+
+                  async def check_packages_v049_contracts() -> str:
+                      _tr = assert_type(Translator.get_instance(), Translator)
+                      _msg = assert_type(trans("messages.hi", {"name": "Ada"}), str)
+                      _amsg = assert_type(await atrans("messages.hi", {"name": "Ada"}), str)
+                      _reg = assert_type(PackageRegistry.get_active(), PackageRegistry)
+                      _p1 = assert_type(lang_path("en"), Path)
+                      _p2 = assert_type(public_path("assets"), Path)
+                      _p3 = assert_type(resource_path("views"), Path)
+                      _p4 = assert_type(views_path("welcome.html"), Path)
+                      _tc = PackageTestCase()
+                      _ = (
+                          _tr,
+                          _amsg,
+                          _reg,
+                          _p1,
+                          _p2,
+                          _p3,
+                          _p4,
+                          _tc,
+                          AboutCommand,
+                          Command,
+                          DiscoveredPackage,
+                          TranslationError,
+                          ViewComponent,
+                      )
+                      return _msg
+
+
+                  async def check_rate_limiter_v050_contracts() -> int:
+                      _mgr = assert_type(rate_limiter(), RateLimiterManager)
+                      _store_mgr = assert_type(RateLimiter.store("memory"), RateLimiterManager)
+
+                      def _void_cb() -> None:
+                          return None
+
+                      async def _str_cb() -> str:
+                          return "ok"
+
+                      _ok_void = assert_type(await RateLimiter.attempt("rl:1", 5, _void_cb), bool)
+                      _ok_str = assert_type(await RateLimiter.attempt("rl:2", 5, _str_cb, decay_seconds=120), str | bool)
+                      _too_many = assert_type(await RateLimiter.too_many_attempts("rl:1", 5), bool)
+                      _inc = assert_type(await RateLimiter.increment("rl:1", amount=5), int)
+                      _rem = assert_type(await RateLimiter.remaining("rl:1", 5), int)
+                      _avail = assert_type(await RateLimiter.available_in("rl:1"), int)
+                      with RateLimiter.fake() as _fake:
+                          _fk = assert_type(_fake, RateLimiterFake)
+                          _adv = assert_type(_fk.advance(30), RateLimiterFake)
+                          _ = (_adv,)
+                      _ = (_mgr, _store_mgr, _ok_void, _ok_str, _too_many, _inc, _rem, _avail)
+                      return _inc
+
+
+                  async def check_strings_v051_contracts() -> Stringable:
+                      _s_cls = assert_type(string(), type[Str])
+                      _s_obj = assert_type(string("Akeem"), Stringable)
+                      _of = assert_type(Str.of("  hello_world  ").trim().headline(), Stringable)
+                      _val = assert_type(_of.value(), str)
+                      _esc = assert_type(e(HtmlString("<b>hi</b>"), double_encode=False), str)
+                      _cls = assert_type(class_basename(r"Foo\Bar\Baz"), str)
+                      _rep = assert_type(re_replace_array(r"\d+", ["1", "2"], "a 9 b 8"), str)
+                      _snk = assert_type(snake_case("APIKey"), str)
+                      _plu = assert_type(pluralize("person"), str)
+                      _sng = assert_type(singularize("people"), str)
+                      _uid = assert_type(Str.uuid7(), UUID)
+                      _uli = assert_type(Str.ulid(), str)
+                      _md = assert_type(Str.markdown("# Hi", {"html_input": "strip"}), str)
+                      _tr = assert_type(__("messages.welcome"), str)
+                      _tc = assert_type(trans_choice("messages.items", 5), str)
+                      _atc = assert_type(await atrans_choice("messages.items", 5), str)
+                      _ = (_s_cls, _s_obj, _val, _esc, _cls, _rep, _snk, _plu, _sng, _uid, _uli, _md, _tr, _tc, _atc, str_)
+                      return _of
+
+
+                  async def check_error_handling_v053_contracts(
+                      app: Application,
+                      req: Request,
+                      resp: Response,
+                  ) -> Application:
+                      _lim = assert_type(Limit.per_minute(100).by("smoke"), Limit)
+                      _none = assert_type(Limit.none(), Unlimited)
+                      _lot = assert_type(Lottery.odds(1, 100), Lottery)
+                      _is_admin = assert_type(req.is_("admin/*"), bool)
+                      _wants = assert_type(req.wants_json(), bool)
+                      _expects = assert_type(req.expects_json(), bool)
+                      _prefers = assert_type(req.prefers_html(), bool)
+                      assert issubclass(ShouldntReport, object)
+
+                      def _rep(exc: Exception) -> None:
+                          return None
+
+                      def _cfg(exceptions: ExceptionHandler) -> None:
+                          _rh = assert_type(exceptions.report(_rep).stop(), ReportableHandler)
+                          assert_type(exceptions.throttle(lambda exc: _lim if isinstance(exc, Exception) else _lot), ExceptionHandler)
+                          assert_type(exceptions.should_render_json_when(lambda r, e: r.is_("api/*")), ExceptionHandler)
+                          assert_type(exceptions.dont_report_duplicates(), ExceptionHandler)
+                          _ = _rh
+
+                      _app_res = assert_type(app.with_exceptions(_cfg), Application)
+                      report("smoke-notice")
+                      await areport(RuntimeError("smoke-async"))
+                      _ = (_none, _is_admin, _wants, _expects, _prefers, resp)
+                      return _app_res
+
+
+                  def check_auth_contracts() -> AuthUser:
+                      _proxy = assert_type(auth(), AuthProxy)
+                      _user = assert_type(auth().user(), AuthUser)
+                      _uid = auth().user().id
+                      _facade_id = Auth.user().id
+                      _legacy_id = legacy_auth().user().id
+                      _legacy_facade_id = LegacyAuth.user().id
+                      _nullable = assert_type(auth().user(nullable=True), AuthUser | None)
+                      _facade_nullable = assert_type(Auth.user(nullable=True), AuthUser | None)
+                      _strict = assert_type(auth().user_or_fail(), AuthUser)
+                      _ = (_proxy, _user, _uid, _facade_id, _legacy_id, _legacy_facade_id, _nullable, _facade_nullable, _strict)
+                      return auth().user()
+
+
+                  async def check_validation_contracts(
+                      request: Request,
+                      user_id: int,
+                      form: DocVersionCreateRequest,
+                      service: DocVersionService,
+                  ) -> ValidatedData:
+                      _rule = assert_type(unique("users", "email").ignore(user_id), UniqueRule)
+                      _file_rule = assert_type(file(), FileRule)
+                      _img_rule = assert_type(image(), ImageRule)
+                      _st_rule = assert_type(sometimes(), SometimesRule)
+                      _mimes_rule = assert_type(mimes("jpg", "jpeg", "png", "gif"), MimesRule)
+                      _mt_rule = assert_type(mimetypes("image/jpeg", "image/png"), MimeTypesRule)
+                      _ext_rule = assert_type(extensions("jpg", "png"), ExtensionsRule)
+                      _files_one = assert_type(await request.files("images"), list[UploadedFile])
+                      _files_all = assert_type(await request.files(), dict[str, list[UploadedFile]])
+                      _doc = assert_type(await service.create_doc_version(form.validated()), DocVersionCreate)
+                      _ = (_rule, _file_rule, _img_rule, _st_rule, _mimes_rule, _mt_rule, _ext_rule, _files_one, _files_all, _doc)
+                      return assert_type(
+                          await request.validate(
+                              {
+                                  "email": f"required|email|unique:users,email,{user_id}",
+                                  "image": "nullable|image|mimes:jpg,jpeg,png,gif|max:2048",
+                              }
+                          ),
+                          ValidatedData,
+                      )
+                  EOF
+                    uvx pyrefly check --python-interpreter-path /tmp/swiftpy-wheel-smoke/bin/python --error=no-any-return-implicit app/ config/ routes/ database/ prompts/ main.py v041_typing_contract_smoke.py
+                    PYTHONPATH= "$ROOT_DIR/.venv/bin/mypy" --python-executable /tmp/swiftpy-wheel-smoke/bin/python --strict v041_typing_contract_smoke.py
+                  )
+                  rm -rf /tmp/swiftpy-pyrefly-smoke /tmp/swiftpy-wheel-smoke
