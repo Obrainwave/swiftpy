@@ -106,7 +106,7 @@ SwiftPY pairs its official web documentation at [swiftpy.net](https://swiftpy.ne
 
 ## Agentic Development
 
-SwiftPY's predictable structure (`app/`, `config/`, `database/`, `routes/`, `prompts/`), strict PEP 561 type annotations, and generator CLI make it ideal for AI coding agents—while `swiftpy.ai` gives your application first-class tools, memory backends, and autonomous agent loops out of the box:
+SwiftPY's predictable structure (`app/`, `config/`, `database/`, `routes/`, `prompts/`), strict PEP 561 type annotations, generator CLI, and scaffolded `AGENTS.md` (included automatically by `swiftpy new`) make it ideal for AI coding agents—while `swiftpy.ai` gives your application first-class tools, memory backends, and autonomous agent loops out of the box:
 
 ```bash
 swiftpy make:model Post -m -f

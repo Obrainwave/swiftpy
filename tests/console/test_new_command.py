@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ast
 import base64
 import importlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -485,7 +487,7 @@ def test_scaffolded_packaging_and_plain_mypy_config(
 
     pyproject = (app_dir / "pyproject.toml").read_text(encoding="utf-8")
     assert "[build-system]" in pyproject
-    assert '"swiftpy-framework>=0.5.3"' in pyproject
+    assert '"swiftpy-framework>=0.5.4"' in pyproject
     assert '"pillow>=11.3.0"' in pyproject
     assert "[tool.setuptools.packages.find]" in pyproject
     assert "[tool.mypy]" in pyproject
@@ -605,3 +607,117 @@ async def test_scaffolded_main_wires_exception_handlers(
             if name in prefixes or name.startswith(("app.", "routes.")):
                 sys.modules.pop(name, None)
         sys.modules.update(saved_modules)
+
+
+def test_scaffolded_agents_md_content_accuracy_and_force_preservation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Generated AGENTS.md targets app users, matches real CLI/API, and survives --force."""
+    monkeypatch.chdir(tmp_path)
+    cli = CLI()
+    cli.run(["new", "agent_app"])
+    app_dir = tmp_path / "agent_app"
+
+    agents_path = app_dir / "AGENTS.md"
+    assert agents_path.is_file()
+    agents_md = agents_path.read_text(encoding="utf-8")
+    assert len(agents_md.strip()) > 0
+
+    readme = (app_dir / "README.md").read_text(encoding="utf-8")
+    assert "AGENTS.md" in readme
+
+    gitignore = (app_dir / ".gitignore").read_text(encoding="utf-8")
+    assert "AGENTS.md" not in gitignore
+
+    # Must differ from repository contributor AGENTS.md when present and exclude contributor-only rules
+    repo_agents = Path(__file__).resolve().parents[2] / "AGENTS.md"
+    if repo_agents.is_file():
+        assert agents_md != repo_agents.read_text(encoding="utf-8")
+    for contributor_marker in (
+        "swiftpy/core/",
+        "CHANGELOG.md",
+        "DEVLOG.md",
+        "tests/typing/",
+        "pyrefly",
+    ):
+        assert contributor_marker not in agents_md
+
+    for required_section in (
+        "Prime Directive",
+        "Project Layout & CLI Generators",
+        "Architecture & Dependency Injection",
+        "Async & Concurrency Rules",
+        "Database, Migrations & ORM",
+        "Configuration, Secrets & Security",
+        "Code Quality, Typing & Testing Gates",
+    ):
+        assert required_section in agents_md
+
+    # Every documented `swiftpy <cmd>` must exist in CLI and all make:* commands must be covered
+    registered_commands = set(cli._builtin_commands)
+    referenced_cmds = re.findall(r"`swiftpy ([a-z][a-z0-9:_-]*)(?=[` \t])", agents_md)
+    assert len(referenced_cmds) > 0
+    for cmd in referenced_cmds:
+        assert cmd in registered_commands, f"Undocumented or invalid CLI command: {cmd}"
+
+    documented_make_cmds = set(re.findall(r"\b(make:[a-z0-9_-]+)\b", agents_md))
+    registered_make_cmds = {
+        cmd for cmd in registered_commands if cmd.startswith("make:")
+    }
+    assert documented_make_cmds == registered_make_cmds
+
+    # Every project layout path listed in the table (except on-demand factories) exists on disk
+    for rel_dir in re.findall(r"^\|\s*`([^`]+/)`\s*\|", agents_md, flags=re.MULTILINE):
+        if rel_dir == "database/factories/":
+            continue
+        assert (app_dir / rel_dir.rstrip("/")).is_dir(), f"Missing scaffolded path: {rel_dir}"
+
+    # Every fenced Python block must parse and every swiftpy import must resolve cleanly
+    python_blocks = re.findall(r"```python\n(.*?)```", agents_md, flags=re.DOTALL)
+    assert len(python_blocks) >= 2
+    for block in python_blocks:
+        tree = ast.parse(block)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("swiftpy"):
+                mod = importlib.import_module(node.module)
+                for alias in node.names:
+                    assert hasattr(mod, alias.name), f"{node.module} missing {alias.name}"
+
+    # --force preserves user-customized AGENTS.md and emits a relative-path notice
+    custom_agents = "# Custom App Agent Rules\nDo not overwrite me.\n"
+    agents_path.write_text(custom_agents, encoding="utf-8")
+    capsys.readouterr()
+    cli.run(["new", "agent_app", "--force"])
+    out = capsys.readouterr().out
+    assert agents_path.read_text(encoding="utf-8") == custom_agents
+    assert "Preserved existing AGENTS.md: agent_app/AGENTS.md" in out
+
+    # --force on an existing directory without AGENTS.md still creates it
+    agents_path.unlink()
+    cli.run(["new", "agent_app", "--force"])
+    assert agents_path.is_file()
+
+    # --force must reject symlinked AGENTS.md, symlinked .env, and non-file directory targets
+    outside_secret = tmp_path / "outside_secret.txt"
+    outside_secret.write_text("SECRET", encoding="utf-8")
+
+    sym_agents_dir = tmp_path / "sym_agents_app"
+    sym_agents_dir.mkdir()
+    (sym_agents_dir / "AGENTS.md").symlink_to(outside_secret)
+    with pytest.raises(SystemExit, match=r"(?i)symlink|escapes"):
+        cli.run(["new", "sym_agents_app", "--force"])
+
+    sym_env_dir = tmp_path / "sym_env_app"
+    sym_env_dir.mkdir()
+    (sym_env_dir / ".env").symlink_to(outside_secret)
+    with pytest.raises(SystemExit, match=r"(?i)symlink|escapes"):
+        cli.run(["new", "sym_env_app", "--force"])
+
+    dir_agents_app = tmp_path / "dir_agents_app"
+    dir_agents_app.mkdir()
+    (dir_agents_app / "AGENTS.md").mkdir()
+    with pytest.raises(SystemExit, match="non-file"):
+        cli.run(["new", "dir_agents_app", "--force"])
+

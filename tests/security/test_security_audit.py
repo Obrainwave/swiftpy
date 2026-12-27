@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import ast
 import os
 import shutil
 import subprocess
+from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -312,11 +315,12 @@ async def test_input_handling_request_body_size_limit_streaming_chunks() -> None
             }
         return {"type": "http.request", "body": b"", "more_body": False}
 
-    scope = {
+    headers: list[tuple[bytes, bytes]] = []
+    scope: dict[str, Any] = {
         "type": "http",
         "method": "POST",
         "path": "/chunked",
-        "headers": [],
+        "headers": headers,
     }
     req = Request(scope, mock_receive, max_body_size=1000)
 
@@ -382,11 +386,12 @@ async def test_input_handling_json_depth_limit_enforced() -> None:
     res_ok.assert_status(200)
 
     # 2. Deeply nested JSON: depth 8 > 5
-    deep_obj: dict[str, Any] = {"level": 1}
-    curr = deep_obj
+    deep_obj: dict[str, object] = {"level": 1}
+    curr: dict[str, object] = deep_obj
     for i in range(2, 9):
-        curr["nested"] = {"level": i}
-        curr = curr["nested"]
+        next_level: dict[str, object] = {"level": i}
+        curr["nested"] = next_level
+        curr = next_level
 
     res_deep = await client.post("/test-depth", json=deep_obj)
     res_deep.assert_status(400)
@@ -415,18 +420,73 @@ async def test_input_handling_route_level_limit_overrides() -> None:
 # 4. Dependency Vulnerability Audit Test
 # ============================================================================
 
+# Temporary, time-bounded pip-audit waivers for upstream advisories with no
+# published PyPI fix yet and verified non-reachability in SwiftPY.
+# Remove CVE-2026-137940 and bump pillow>=13.1.0 once Pillow 13.1.0 ships on PyPI.
+_TEMPORARY_PIP_AUDIT_WAIVERS: tuple[tuple[str, date, str], ...] = (
+    (
+        "CVE-2026-137940",
+        date(2027, 1, 15),
+        "Pillow < 13.1.0 PIL.ImageMath INT32_MIN/-1 DoS (no PyPI fix yet; unused by SwiftPY)",
+    ),
+)
+
+
+def _assert_active_pip_audit_waivers_valid() -> list[str]:
+    """Fail if any temporary waiver has expired and return ``--ignore-vuln`` flags."""
+    today = datetime.now(UTC).date()
+    flags: list[str] = []
+    for vuln_id, expires_on, reason in _TEMPORARY_PIP_AUDIT_WAIVERS:
+        assert today <= expires_on, (
+            f"Temporary pip-audit waiver for {vuln_id} expired on {expires_on.isoformat()} "
+            f"({reason}). Upgrade the affected dependency and remove this waiver."
+        )
+        flags.extend(["--ignore-vuln", vuln_id])
+    return flags
+
+
+def test_cve_2026_137940_pillow_imagemath_not_used_in_swiftpy() -> None:
+    """Verify PIL.ImageMath is never imported or referenced in swiftpy/ while CVE-2026-137940 is waived."""
+    _assert_active_pip_audit_waivers_valid()
+    swiftpy_root = Path(__file__).resolve().parents[2] / "swiftpy"
+    for py_file in sorted(swiftpy_root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert "ImageMath" not in alias.name, (
+                        f"PIL.ImageMath imported in {py_file}"
+                    )
+            elif isinstance(node, ast.ImportFrom):
+                module_name = node.module or ""
+                assert "ImageMath" not in module_name, (
+                    f"PIL.ImageMath imported in {py_file}"
+                )
+                for alias in node.names:
+                    assert alias.name != "ImageMath", (
+                        f"PIL.ImageMath imported in {py_file}"
+                    )
+            elif isinstance(node, ast.Attribute):
+                assert node.attr != "ImageMath", (
+                    f"PIL.ImageMath referenced in {py_file}"
+                )
+
 
 def test_dependency_audit_no_known_vulnerabilities() -> None:
-    """Verify that pip-audit confirms 0 known vulnerabilities in installed dependencies."""
+    """Verify that pip-audit confirms 0 unwaived known vulnerabilities in installed dependencies."""
+    ignore_flags = _assert_active_pip_audit_waivers_valid()
+
     if shutil.which("pip-audit"):
-        cmd = ["pip-audit"]
+        cmd = ["pip-audit", *ignore_flags]
     elif shutil.which("uv"):
         cmd = [
             "uv",
             "run",
+            "--no-sync",
             "--with",
             "pip-audit",
             "pip-audit",
+            *ignore_flags,
         ]
     else:
         pytest.skip("Neither pip-audit nor uv is installed in the local environment")
@@ -445,9 +505,9 @@ def test_dependency_audit_no_known_vulnerabilities() -> None:
             env=env,
             check=False,
         )
-        assert proc.returncode == 0
         output = proc.stdout + "\n" + proc.stderr
-        assert "No known vulnerabilities found" in output
+        assert proc.returncode == 0, output
+        assert "No known vulnerabilities found" in output, output
     except FileNotFoundError:
         pytest.skip("Dependency audit tool could not be executed")
 

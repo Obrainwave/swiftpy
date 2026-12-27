@@ -24,6 +24,7 @@ from swiftpy.support._markdown import (
 from swiftpy.support._str_ops import (
     RandomStringFactory,
     UlidFactory,
+    UnslugStyle,
     UuidFactory,
     class_basename,
     create_random_strings_normally,
@@ -117,6 +118,7 @@ from swiftpy.support._str_ops import (
     str_ucsplit,
     str_ucwords,
     str_ulid,
+    str_unslug,
     str_unwrap,
     str_upper,
     str_uuid,
@@ -672,6 +674,16 @@ class Str:
     def ulid(time: datetime | None = None) -> str:
         """Generate a 26-character monotonic Crockford Base32 ULID."""
         return str_ulid(time)
+
+    @staticmethod
+    def unslug(
+        slug: str,
+        separator: str = "-",
+        *,
+        style: UnslugStyle = "title",
+    ) -> str:
+        """Convert a delimited ``slug`` back into a title-cased or APA-cased string."""
+        return str_unslug(slug, separator, style=style)
 
     @staticmethod
     def unwrap(value: str, before: str, after: str | None = None) -> str:

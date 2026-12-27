@@ -5,11 +5,13 @@ import importlib
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+import swiftpy.console.stubs as stubs_module
 from swiftpy.console.cli import CLI
-from swiftpy.console.stubs import STUBS_DIR, get_stub
+from swiftpy.console.stubs import STUBS_DIR, get_project_stub, get_stub
 from swiftpy.database.factories import (
     Factory,
     restore_factory_registry,
@@ -81,6 +83,59 @@ def test_all_stubs_render_and_compile() -> None:
         # Verify valid AST parse tree
         parsed = ast.parse(rendered)
         assert isinstance(parsed, ast.Module)
+
+
+def test_project_stub_loader_and_traversal_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify stub loaders reject traversal, NUL bytes, Windows drive paths, non-str, and symlinks."""
+    project_agents = get_project_stub("AGENTS.md")
+    assert len(project_agents.strip()) > 0
+    assert get_project_stub("AGENTS.md.stub") == project_agents
+
+    bad_names = (
+        "",
+        "   ",
+        ".",
+        "..",
+        ".stub",
+        "../model",
+        "sub/AGENTS.md",
+        "sub\\AGENTS.md",
+        "\x00AGENTS.md",
+        "C:AGENTS.md",
+    )
+    for bad_name in bad_names:
+        with pytest.raises(ValueError, match="Invalid project stub name"):
+            get_project_stub(bad_name)
+        with pytest.raises(ValueError, match="Invalid stub name"):
+            get_stub(bad_name)
+
+    bad_type_none: Any = None
+    bad_type_int: Any = 123
+    for bad_obj in (bad_type_none, bad_type_int):
+        with pytest.raises(TypeError, match="must be a str"):
+            get_project_stub(bad_obj)
+        with pytest.raises(TypeError, match="must be a str"):
+            get_stub(bad_obj)
+
+    with pytest.raises(FileNotFoundError):
+        get_project_stub("nonexistent_project_stub")
+
+    # Symlink refusal inside stub directories
+    fake_stubs_root = tmp_path / "stubs"
+    fake_project_dir = fake_stubs_root / "project"
+    fake_project_dir.mkdir(parents=True)
+    outside_secret = tmp_path / "outside.txt"
+    outside_secret.write_text("SECRET", encoding="utf-8")
+    (fake_stubs_root / "evil.stub").symlink_to(outside_secret)
+    (fake_project_dir / "AGENTS.md.stub").symlink_to(outside_secret)
+
+    monkeypatch.setattr(stubs_module, "STUBS_DIR", fake_stubs_root)
+    with pytest.raises(ValueError, match="symlinked stub"):
+        get_stub("evil")
+    with pytest.raises(ValueError, match="symlinked project stub"):
+        get_project_stub("AGENTS.md")
 
 
 def test_get_stub_loading() -> None:
